@@ -1,6 +1,6 @@
 -- @description ReaCurve - LFO (Polygon LFO Generator)
 -- @author sailok
--- @version 1.0.0
+-- @version 1.1.0
 -- @about
 --   Polygon LFO generator — create complex modulation shapes using
 --   geometric patterns (polygon sides, cycles, curves).
@@ -53,6 +53,7 @@ local LFOPanels   = require("LFOPanel")
 local Logger      = require("Logger")
 local Theme       = require("Theme")
 local ReaperUtils = require("ReaperUtils")
+local EnvWriter   = require("EnvWriter")
 local LFOPresets  = require("LFOPresets")
 local Widgets     = require("Widgets")
 
@@ -60,6 +61,10 @@ local Widgets     = require("Widgets")
 function LFO_Tool.drawUI(ctx)
   local dl = reaper.ImGui_GetWindowDrawList(ctx)
   local ctx_info = ReaperUtils.getContextInfo()
+  -- Selected automation items as AI-button target (replaced in place), per
+  -- EnvWriter.pickAITargets: razor > selected AIs > time selection.
+  ctx_info.ai_targets = EnvWriter.pickAITargets(EnvWriter.getSelectedAITargets(),
+    ctx_info.razor_count ~= nil)
 
   -- Top margin (space between hub border and first element)
   if SLK_HUB_IN_USE then reaper.ImGui_Dummy(ctx, 1, 4) end
@@ -117,13 +122,13 @@ function LFO_Tool.drawUI(ctx)
       LFOPanels.drawQuantizePanel(ctx)
       Widgets.drawSectionSep(ctx, dl, "PRECISION", a)
       LFOPanels.drawPrecisionPanel(ctx)
+      reaper.ImGui_Dummy(ctx, 1, 1)
       if a < 1.0 then reaper.ImGui_PopStyleVar(ctx) end
       LFOPanels.setDrawAlpha(1.0)
     end
   end
 
-  -- INSERT & STATUS
-  reaper.ImGui_Dummy(ctx, 1, 1)
+  -- INSERT & STATUS (CYCLES ends tight under its slider in Simple mode)
   Widgets.drawSectionSep(ctx, dl, "INSERT")
   LFOPanels.drawInsertPanel(ctx, dl, ctx_info)
   reaper.ImGui_Dummy(ctx, 1, 2)

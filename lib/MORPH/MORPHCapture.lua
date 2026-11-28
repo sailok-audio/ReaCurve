@@ -108,9 +108,13 @@ end
 -- ── Capture control ───────────────────────────────────────────
 
 -- Starts a capture session for slot_n (1 or 2).
--- Saves the current selection and waits for the user to pick an AI or points.
+-- Saves the current envelope point selection and waits for the user to pick
+-- an AI or points. The AI selection is deliberately NOT saved: after a
+-- capture (or a cancel) no AI stays selected, because a selected AI means
+-- "replace it" for the generators and would be confusing here.
 function M.startCapture(slot_n)
   _saved_sel          = ReaperUtils.saveSelection()
+  _saved_sel.ais      = {}
   ReaperUtils.deselectAllAIs()
   ReaperUtils.deselectAllEnvPoints()
   State.capture_mode  = slot_n
@@ -329,6 +333,114 @@ function M.captureSel(slot_n)
   reaper.UpdateArrange()
 end
 
+-- ── Preset file loading ───────────────────────────────────────
+
+-- Parses PT lines from an RPP-format automation item file.
+-- Returns an array of { t, v, shape, tension } sorted by time.
+local function parsePTLines(content)
+  local pts = {}
+  for t_s, v_s, sh_s in content:gmatch(
+      "PT%s+(%-?[%d%.eE%+%-]+)%s+(%-?[%d%.eE%+%-]+)%s+(%d+)") do
+    local tv = tonumber(t_s)
+    local vv = tonumber(v_s)
+    local sv = tonumber(sh_s)
+    if tv and vv and sv then
+      pts[#pts + 1] = { t = tv, v = vv, shape = sv, tension = 0 }
+    end
+  end
+  table.sort(pts, function(a, b) return a.t < b.t end)
+  return pts
+end
+
+-- Loads an automation item preset from a .ReaperAutoItem file and stores
+-- it as a "sel"-type source in slot_n (1 or 2).
+-- Reads envelope points (PT lines) from the RPP-format file, normalizes
+-- values to [0,1], and builds frozen samples for the morph engine.
+function M.loadFromFile(slot_n, path)
+  -- Read file content
+  local f = io.open(path, "r")
+  if not f then
+    Logger.error("⚠  Cannot open: " .. (path or "?"))
+    return false
+  end
+  local content = f:read("*all")
+  f:close()
+
+  -- Parse envelope point data from RPP format
+  local raw_pts = parsePTLines(content)
+  if #raw_pts < 2 then
+    Logger.error("⚠  No envelope points found in preset file")
+    return false
+  end
+
+  -- Normalize time axis to [0, 1]
+  local t0  = raw_pts[1].t
+  local len = raw_pts[#raw_pts].t - t0
+  if len < 1e-6 then len = 1 end
+
+  -- Determine value range for normalization
+  local vmin, vmax = math.huge, -math.huge
+  for _, p in ipairs(raw_pts) do
+    if p.v < vmin then vmin = p.v end
+    if p.v > vmax then vmax = p.v end
+  end
+  local vrng = vmax - vmin
+  if vrng < 1e-6 then vmin = vmin - 0.05 ; vmax = vmin + 0.10 ; vrng = 0.10 end
+
+  -- Build normalized points table (tn and v both in [0,1]) for evalSel
+  local norm_pts = {}
+  for _, p in ipairs(raw_pts) do
+    norm_pts[#norm_pts + 1] = {
+      tn      = (p.t - t0) / len,
+      v       = (p.v - vmin) / vrng,
+      shape   = p.shape,
+      tension = p.tension,
+    }
+  end
+
+  -- Generate 511 frozen samples using evalSel interpolation
+  local N      = 511
+  local proxy  = { pts = norm_pts }
+  local frozen_samples = {}
+  for i = 0, N - 1 do
+    frozen_samples[i + 1] = EnvUtils.evalSel(proxy, i / N)
+  end
+
+  -- Extract display name from file path (strip directory and extension)
+  local fname = (path:match("([^/\\]+)$") or path):gsub("%.%w+$", "")
+
+  -- Build a sel-compatible source object
+  local result = {
+    pts            = norm_pts,
+    label          = fname,
+    mode           = 0,
+    vmin           = 0,
+    vmax           = 1,
+    len            = len,
+    tname          = "",
+    ename          = fname,
+    track_num      = nil,
+    t0_abs         = nil,
+    len_eval       = len,
+    lo_range       = 0,
+    hi_range       = 1,
+    frozen_samples = frozen_samples,
+    converter      = nil,
+  }
+
+  if slot_n == 1 then
+    State.sel1       = result
+    State.slot1_type = "sel"
+    Logger.ok("✔  Source 1 loaded: " .. fname)
+  else
+    State.sel2       = result
+    State.slot2_type = "sel"
+    Logger.ok("✔  Source 2 loaded: " .. fname)
+  end
+  State.invalidatePreview()
+  return true
+end
+
 -- ── Per-frame poll ────────────────────────────────────────────
 -- Called every frame. Detects a completed capture (AI click or point selection)
 -- and finalizes the slot.
@@ -349,6 +461,15 @@ function M.pollCapture()
     State.capture_mode = 0
     State.invalidatePreview()
     if _saved_sel then ReaperUtils.restoreSelection(_saved_sel) ; _saved_sel = nil end
+    -- Deselect the captured AI AFTER restoring the pre-capture selection
+    -- (which may re-select it): a selected AI means "replace it" for the
+    -- generators, and a morph source must not be overwritten by accident.
+    do
+      local track = reaper.GetTrack(0, ai_sel.track_idx)
+      local env   = track and reaper.GetTrackEnvelope(track, ai_sel.env_idx)
+      if env then reaper.GetSetAutomationItemInfo(env, ai_sel.ai_idx, "D_UISEL", 0, true) end
+    end
+    reaper.UpdateArrange()
     return
   end
 

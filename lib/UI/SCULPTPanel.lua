@@ -559,14 +559,14 @@ function M.drawShapePanel(ctx, env)
 
     if active then
       if sh.id == 6 or sh.id == 7 then
-        -- ORIG / RND actif : bleu Rnd Positions
+        -- ORIG / RND active: blue (Rnd Positions)
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(),        T.hx("#1A2840"))
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(), T.hx("#2A3A5A"))
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(),  T.hx("#3A4A6A"))
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),          T.hx(T.C_TXT_PRI))
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(),        T.hx("#4A7AAD"))
       else
-        -- Shape standard actif : violet
+        -- Standard shape active: violet
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(),        T.hx(T.C_AI2_SEL))
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(), T.hx(T.C_AI2_HOV))
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(),  T.hx("#6A55DE"))
@@ -737,7 +737,7 @@ function M.drawAmplitudeSection(ctx, env)
   reaper.ImGui_Dummy(ctx, avw, 2)
   local knob_row_sx, knob_row_sy = reaper.ImGui_GetCursorScreenPos(ctx)
 
-  -- Centre les 3 knobs dans la colonne sld_w
+  -- Center the 3 knobs in the sld_w column
   local knobs_total = 3 * KNOB_W + 2 * 6
   local knob_indent = math.max(0, math.floor((sld_w - knobs_total) / 2))
   reaper.ImGui_SetCursorScreenPos(ctx, knob_row_sx + knob_indent, knob_row_sy)

@@ -17,6 +17,8 @@
 --   opts (optional): {
 --     pre_frame  = function()   -- called before ImGui_Begin (e.g. pollCapture)
 --     child_id   = string       -- scrollable BeginChild ID (default auto)
+--     move_from_title_only = bool  -- the window only moves when dragged by
+--                                  -- its title bar (default: from anywhere)
 --   }
 -- ============================================================
 
@@ -26,6 +28,31 @@ local Theme    = require("Theme")
 local TitleBar = require("TitleBar")
 
 local TITLE_H = TitleBar.TITLE_H
+
+-- ── Drag guard ───────────────────────────────────────────────
+-- Covers the window padding left, right and below the content child with
+-- invisible buttons: a click there is taken by an item, so ImGui does not
+-- start moving the window (the content child itself is NoMove). The resize
+-- borders are handled inside ImGui_Begin and keep priority.
+-- cx, cy, cw, ch: screen rect of the content child.
+local function guardMargins(ctx, cx, cy, cw, ch)
+  local wx, wy = reaper.ImGui_GetWindowPos(ctx)
+  local ww, wh = reaper.ImGui_GetWindowSize(ctx)
+  local strips = {
+    { wx,      cy,      cx - wx,             wy + wh - cy },          -- left
+    { cx + cw, cy,      wx + ww - (cx + cw), wy + wh - cy },          -- right
+    { cx,      cy + ch, cw,                  wy + wh - (cy + ch) },   -- bottom
+  }
+  -- The margins lie outside the content clip rect: widen it for the hit test.
+  reaper.ImGui_PushClipRect(ctx, wx, wy, wx + ww, wy + wh, false)
+  for i, r in ipairs(strips) do
+    if r[3] >= 1 and r[4] >= 1 then
+      reaper.ImGui_SetCursorScreenPos(ctx, r[1], r[2])
+      reaper.ImGui_InvisibleButton(ctx, "##sw_guard" .. i, r[3], r[4])
+    end
+  end
+  reaper.ImGui_PopClipRect(ctx)
+end
 
 -- ── run ──────────────────────────────────────────────────────
 function M.run(ctx, script_name, cfg, draw_ui_fn, opts)
@@ -89,7 +116,7 @@ function M.run(ctx, script_name, cfg, draw_ui_fn, opts)
       initialized = true
     end
     if reaper.ImGui_SetNextWindowSizeConstraints then
-      -- Pendant la restauration : pin exact sur saved_w x saved_h pour ce frame
+      -- While restoring: pin exactly to saved_w x saved_h for this frame
       local cmin_w = expand_frames > 0 and saved_w or cfg.win_min_w
       local cmin_h = expand_frames > 0 and saved_h or min_h
       local cmax_w = expand_frames > 0 and saved_w or cfg.win_max_w
@@ -151,16 +178,22 @@ function M.run(ctx, script_name, cfg, draw_ui_fn, opts)
         state.collapsed = not state.collapsed
       end
 
-      -- Contenu scrollable dans un BeginChild
+      -- Scrollable content inside a BeginChild
       if not state.collapsed then
         reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing(), 6, 4)
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ChildBg(), T.hx(T.C_BG_MAIN))
-        if reaper.ImGui_BeginChild(ctx, child_id, 0, 0, 0, 0) then
+        -- move_from_title_only: a NoMove content child, so a drag on its
+        -- empty space does not move the window (the title bar still does).
+        local child_wflags = opts.move_from_title_only and reaper.ImGui_WindowFlags_NoMove() or 0
+        local cx, cy = reaper.ImGui_GetCursorScreenPos(ctx)
+        local cw, ch = reaper.ImGui_GetContentRegionAvail(ctx)
+        if reaper.ImGui_BeginChild(ctx, child_id, 0, 0, 0, child_wflags) then
           draw_ui_fn(ctx)
           reaper.ImGui_EndChild(ctx)
         end
         reaper.ImGui_PopStyleColor(ctx, 1)
         reaper.ImGui_PopStyleVar(ctx, 1)
+        if opts.move_from_title_only then guardMargins(ctx, cx, cy, cw, ch) end
       end
 
       reaper.ImGui_End(ctx)

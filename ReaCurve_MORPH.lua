@@ -1,6 +1,6 @@
 -- @description ReaCurve - MORPH (Envelope Snapshot Morpher)
 -- @author sailok
--- @version 1.0.0
+-- @version 1.1.0
 -- @about
 --   Morphs smoothly between two captured envelope snapshots.
 --   Includes precision presets and point-reduction algorithms.
@@ -57,6 +57,7 @@ local Theme       = require("Theme")
 local Capture     = require("MORPHCapture")
 local MorphEngine = require("MORPHEngine")
 local ReaperUtils = require("ReaperUtils")
+local EnvWriter   = require("EnvWriter")
 local Panels      = require("MORPHPanel")
 local Widgets     = require("Widgets")
 
@@ -86,6 +87,10 @@ function Morph_Tool.drawUI(ctx)
 
   -- Resolve context info once per frame
   local ctx_info = ReaperUtils.getContextInfo()
+  -- Selected automation items as AI-button target (replaced in place), per
+  -- EnvWriter.pickAITargets: razor > selected AIs > time selection.
+  ctx_info.ai_targets = EnvWriter.pickAITargets(EnvWriter.getSelectedAITargets(),
+    ctx_info.razor_count ~= nil)
 
   -- ══ SOURCES ══════════════════════════════════════════════════
   Widgets.drawSectionSep(ctx, dl, "SOURCES")
@@ -94,7 +99,7 @@ function Morph_Tool.drawUI(ctx)
     local avw    = select(1, reaper.ImGui_GetContentRegionAvail(ctx))
     local half_w = math.max(4, math.floor((avw - 4) / 2))
     local MINI_H = 72
-    local SLOT_H = 158
+    local SLOT_H = 185  -- increased to accommodate Load Preset button (22px + 3px gap)
 
     -- Source 1
     if reaper.ImGui_BeginChild(ctx, "##col_src1", half_w, SLOT_H, 0, WF_NOSCROLL) then
@@ -114,9 +119,11 @@ function Morph_Tool.drawUI(ctx)
         reaper.ImGui_PopStyleColor(ctx)
       elseif State.slot1_type == "sel" and State.sel1 then
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), T.hx(T.C_AI1_SEL))
-        local tn = State.sel1.track_num and ("TRK_"..State.sel1.track_num) or "?"
+        -- For file-loaded sources (no track_num), show the filename instead
+        local tn = State.sel1.track_num and ("TRK_"..State.sel1.track_num) or (State.sel1.ename or "?")
         local ts = State.sel1.t0_abs and string.format("@%.2fs", State.sel1.t0_abs) or ""
-        reaper.ImGui_Text(ctx, string.format("  %s · ENV · %s", tn, ts))
+        local info1 = ts ~= "" and string.format("  %s · ENV · %s", tn, ts) or string.format("  %s", tn)
+        reaper.ImGui_Text(ctx, info1)
         reaper.ImGui_PopStyleColor(ctx)
       else
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), T.hx(T.C_AI1_SEL))
@@ -146,9 +153,11 @@ function Morph_Tool.drawUI(ctx)
         reaper.ImGui_PopStyleColor(ctx)
       elseif State.slot2_type == "sel" and State.sel2 then
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), T.hx(T.C_AI2_SEL))
-        local tn = State.sel2.track_num and ("TRK_"..State.sel2.track_num) or "?"
+        -- For file-loaded sources (no track_num), show the filename instead
+        local tn = State.sel2.track_num and ("TRK_"..State.sel2.track_num) or (State.sel2.ename or "?")
         local ts = State.sel2.t0_abs and string.format("@%.2fs", State.sel2.t0_abs) or ""
-        reaper.ImGui_Text(ctx, string.format("  %s · ENV · %s", tn, ts))
+        local info2 = ts ~= "" and string.format("  %s · ENV · %s", tn, ts) or string.format("  %s", tn)
+        reaper.ImGui_Text(ctx, info2)
         reaper.ImGui_PopStyleColor(ctx)
       else
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), T.hx(T.C_AI2_SEL))

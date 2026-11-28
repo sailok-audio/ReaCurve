@@ -1,6 +1,6 @@
 -- @description ReaCurve - SCULPT (Envelope Manipulation Tool)
 -- @author sailok
--- @version 1.0.0
+-- @version 1.1.0
 -- @about
 --   Applies transformations to existing envelopes: skew, tilt,
 --   compress, swing, amplitude scaling and timing adjustments.

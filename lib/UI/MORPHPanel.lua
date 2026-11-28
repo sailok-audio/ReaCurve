@@ -79,6 +79,61 @@ function M.drawSourceSlot(ctx, dl, slot_n)
     State.clearSlot(slot_n)
     Logger.ok("Source " .. slot_n .. " cleared")
   end
+
+  -- ── Load Preset button ────────────────────────────────────────
+  -- Shown for all states except when this slot is currently in capture-waiting mode.
+  if State.capture_mode ~= slot_n then
+    -- Slot accent color (matches Widgets.slotColorRGB values)
+    local cr = is1 and 0.055 or 0.545
+    local cg = is1 and 0.647 or 0.361
+    local cb = is1 and 0.914 or 0.965
+
+    reaper.ImGui_Dummy(ctx, avail_w, 3)
+    reaper.ImGui_PushStyleVar(ctx,   reaper.ImGui_StyleVar_FrameRounding(),   5)
+    reaper.ImGui_PushStyleVar(ctx,   reaper.ImGui_StyleVar_FrameBorderSize(), 1.0)
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(),
+      T.rgba(cr * 0.10, cg * 0.10, cb * 0.14))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(),
+      T.rgba(cr * 0.22, cg * 0.22, cb * 0.30))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(),
+      T.rgba(cr * 0.35, cg * 0.35, cb * 0.46))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),
+      T.rgba(cr * 0.6 + 0.4, cg * 0.6 + 0.4, cb * 0.6 + 0.4, 0.82))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(),
+      T.rgba(cr * 0.45, cg * 0.45, cb * 0.55, 0.55))
+
+    if reaper.ImGui_Button(ctx, "Load AI Preset##lp" .. slot_n, avail_w, 22) then
+      -- Resolve the REAPER AutomationItems library folder
+      local ai_dir = reaper.GetResourcePath():gsub("\\", "/") .. "/AutomationItems/"
+      local path   = nil
+
+      if reaper.JS_Dialog_BrowseForOpenFiles then
+        -- Preferred: js_ReaScriptAPI native open-file dialog
+        local ok, p = reaper.JS_Dialog_BrowseForOpenFiles(
+          "Load Automation Item – Source " .. slot_n,
+          ai_dir, "",
+          "Automation Item\0*.ReaperAutoItem\0All Files\0*.*\0\0",
+          false)
+        if ok == 1 and p and p ~= "" then path = p end
+      elseif reaper.GetUserFileNameForRead then
+        -- Fallback: built-in REAPER file dialog (starts in ai_dir as path hint)
+        local ok, p = reaper.GetUserFileNameForRead(
+          ai_dir,
+          "Load Automation Item – Source " .. slot_n,
+          "ReaperAutoItem")
+        if ok and p and p ~= "" then path = p end
+      else
+        Logger.error("⚠  No file dialog API available")
+      end
+
+      if path then
+        Capture.loadFromFile(slot_n, path)
+      end
+    end
+
+    reaper.ImGui_PopStyleColor(ctx, 5)
+    reaper.ImGui_PopStyleVar(ctx, 2)
+  end
 end
 
 -- ── Source slot mini-graph ───────────────────────────────────
@@ -232,8 +287,10 @@ function M.drawContextPanel(ctx, dl, ctx_info)
   reaper.ImGui_DrawList_AddRectFilled(dl, sx2, sy2, sx2+sw2, sy2+pill_h, T.hx(T.C_INFO, 0.07), 4)
 
   local src_warn    = not State.slotReady(1) or not State.slotReady(2)
+  local has_ai      = ctx_info.ai_targets ~= nil and #ctx_info.ai_targets > 0
   local trk_warn_msg = nil
-  if State.slotReady(1) and State.slotReady(2) and not ctx_info.has_target then
+  -- Selected AIs are a valid AI-button target even without a lane / time selection.
+  if State.slotReady(1) and State.slotReady(2) and not ctx_info.has_target and not has_ai then
     local ci = ctx_info
     if ci.track_num == nil and (not ci.item_count or ci.item_count == 0) then
       trk_warn_msg = "⚠  No track or media item selected"
@@ -296,7 +353,11 @@ function M.drawContextPanel(ctx, dl, ctx_info)
 
     -- Target label
     local tgt
-    if ci.item_count and ci.item_count > 1 then
+    if has_ai then
+      local ai = ci.ai_targets[1]
+      local n  = #ci.ai_targets
+      tgt = string.format("TRK_%d › %s  [AI%s]", ai.track_num, ai.ename, n > 1 and (" ×" .. n) or "")
+    elseif ci.item_count and ci.item_count > 1 then
       tgt = string.format("%d items · %s", ci.item_count, ci.env_name or "?")
     elseif ci.is_item_env and ci.track_num and ci.item_idx and ci.env_name then
       tgt = string.format("TRK_%d · Item %d › %s", ci.track_num, ci.item_idx, ci.env_name)
@@ -308,7 +369,8 @@ function M.drawContextPanel(ctx, dl, ctx_info)
       tgt = ci.env_name or "?"
     end
 
-    local pos_str  = ci.use_ts and string.format("%.2fs", ci.ts_s)
+    local pos_str  = has_ai    and string.format("%.2fs", ci.ai_targets[1].ts_s)
+                  or ci.use_ts and string.format("%.2fs", ci.ts_s)
                                 or string.format("%.2fs", ci.cursor)
     local prefix   = pos_str .. "   →   "
     local prefix_w = reaper.ImGui_CalcTextSize(ctx, prefix)

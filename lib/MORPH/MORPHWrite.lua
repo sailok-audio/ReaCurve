@@ -97,14 +97,17 @@ local function buildItemTarget(env, ename, parent_item, parent_take, ts_s, ts_e,
   local item_len    = reaper.GetMediaItemInfo_Value(parent_item, "D_LENGTH")
   local item_end    = time_offset + item_len
 
-  local my_ts_s, my_ts_e = ts_s, ts_e
-  if not is_auto then
-    if my_ts_s >= item_end or my_ts_e <= time_offset then
-      return nil, "time selection outside item range"
-    end
-    my_ts_s = math.max(my_ts_s, time_offset)
-    my_ts_e = math.min(my_ts_e, item_end)
+  local my_ts_s, my_ts_e
+  if is_auto then
+    -- No time selection: use full item bounds
+    my_ts_s = time_offset
+    my_ts_e = item_end
+  elseif ts_s >= time_offset and ts_e <= item_end then
+    -- TS fully inside item: use as-is
+    my_ts_s = ts_s
+    my_ts_e = ts_e
   else
+    -- TS outside or partially outside item: use full item bounds
     my_ts_s = time_offset
     my_ts_e = item_end
   end
@@ -160,7 +163,83 @@ local function prepareWrite()
   if State.slot2_type == "ai" then State.prev_key2 = nil end
   Capture.refreshCache()
 
+  -- Lanes picked in the lane popup ("All lanes"): taken now so a list never
+  -- outlives this write.
+  local resolved = EnvWriter.takeResolvedTargets()
+
+  -- Razor edit: highest priority — envelope lane areas override all selection-based paths.
+  local razor = ReaperUtils.getRazorEditTargets()
+  if razor then
+    local targets      = {}
+    local first_ename  = nil
+    local mixed        = false
+    local first_tr_num = 0
+
+    for _, rtgt in ipairs(razor) do
+      local _, ename = reaper.GetEnvelopeName(rtgt.env)
+      local p_track  = reaper.GetEnvelopeInfo_Value(rtgt.env, "P_TRACK")
+      local tr_num   = 0
+      if p_track and p_track ~= 0 then
+        tr_num = math.floor(reaper.GetMediaTrackInfo_Value(p_track, "IP_TRACKNUMBER"))
+      end
+      -- Read neighbor values so the morph blends smoothly at the range edges.
+      local v_prev, v_next = getNeighborValues(rtgt.env, rtgt.ts_s, rtgt.ts_e, 0)
+      local pts            = MorphEngine.buildMorphSamples(v_prev, v_next)
+      targets[#targets + 1] = {
+        env         = rtgt.env,
+        ename       = ename,
+        parent_item = nil,
+        parent_take = nil,
+        time_offset = 0,
+        ts_s        = rtgt.ts_s,
+        ts_e        = rtgt.ts_e,
+        rel_s       = rtgt.ts_s,
+        rel_e       = rtgt.ts_e,
+        ts_len      = rtgt.ts_e - rtgt.ts_s,
+        pts         = pts,
+        tr_num      = tr_num,
+      }
+      if not first_ename then
+        first_ename = ename ; first_tr_num = tr_num
+      elseif ename ~= first_ename then
+        mixed = true
+      end
+    end
+
+    local common_ename = mixed and "mixed" or (first_ename or "?")
+    return {
+      targets     = targets,
+      is_item_env = false,
+      n_items     = #targets,
+      ename       = common_ename,
+      tr_num      = first_tr_num,
+    }
+  end
+
   local ts_s, ts_e, is_auto = resolveTimeRange()
+
+  -- Path 0a: every lane of one item, picked with "All lanes" in the popup.
+  if resolved and #resolved > 0 then
+    local targets = {}
+    for _, r in ipairs(resolved) do
+      local _, ename = reaper.GetEnvelopeName(r.env)
+      local tgt, err = buildItemTarget(r.env, ename, r.parent_item, r.parent_take, r.ts_s, r.ts_e, false)
+      if not tgt then Logger.error("⚠  " .. err) ; return nil end
+      targets[#targets + 1] = tgt
+    end
+    return { targets=targets, is_item_env=true, n_items=#targets,
+             ename=(#targets > 1) and "mixed" or targets[1].ename, tr_num=targets[1].tr_num }
+  end
+
+  -- Path 0: explicit envelope override from multi-lane popup
+  local ov_env, ov_ts_s, ov_ts_e, ov_offset, ov_item, ov_take = EnvWriter.getEnvOverride()
+  if ov_env then
+    EnvWriter.clearEnvOverride()
+    local _, ename = reaper.GetEnvelopeName(ov_env)
+    local tgt, err = buildItemTarget(ov_env, ename, ov_item, ov_take, ov_ts_s, ov_ts_e, false)
+    if not tgt then Logger.error("⚠  " .. err) ; return nil end
+    return { targets={tgt}, is_item_env=true, n_items=1, ename=ename, tr_num=tgt.tr_num }
+  end
 
   -- Path A: explicitly selected envelope
   local sel_env = reaper.GetSelectedEnvelope(0)
@@ -203,9 +282,20 @@ local function prepareWrite()
     end
   end
 
-  -- Path B: selected media items (multi-item support)
+  -- Path B: selected media items
   local n_sel = reaper.CountSelectedMediaItems(0)
-  if n_sel > 0 then
+  if n_sel == 1 then
+    local item             = reaper.GetSelectedMediaItem(0, 0)
+    local env, ename, take = findVisibleTakeEnv(item)
+    if env then
+      -- Single item with a visible take envelope → write to it
+      local tgt, err = buildItemTarget(env, ename, item, take, ts_s, ts_e, is_auto)
+      if not tgt then Logger.error("⚠  " .. err) ; return nil end
+      return { targets={tgt}, is_item_env=true, n_items=1, ename=ename, tr_num=tgt.tr_num }
+    end
+    -- No visible take envelope → fall through to Path C (track envelope)
+  elseif n_sel > 1 then
+    -- Multiple items: all must have a visible take FX envelope
     local targets      = {}
     local first_ename  = nil
     local mixed_ename  = false
@@ -273,9 +363,44 @@ function M.generateTimeSelection()
     tag, ctx.ename, State.morph * 100, total_pts))
 end
 
--- Creates a new automation item containing the morphed result.
--- Not supported on take/item-FX envelopes or the Tempo Map.
+-- Replaces the content of every selected automation item with the morph.
+local function replaceSelectedAIs(targets)
+  if not State.slotReady(1) or not State.slotReady(2) then
+    Logger.error("⚠  Capture Source 1 and Source 2") ; return
+  end
+  if State.slot1_type == "ai" then State.prev_key1 = nil end
+  if State.slot2_type == "ai" then State.prev_key2 = nil end
+  Capture.refreshCache()
+
+  reaper.PreventUIRefresh(1)
+  local total_pts = 0
+  -- No neighbor values: AI containers don't need edge continuity.
+  local pts = MorphEngine.buildMorphSamples(nil, nil)
+  for _, tgt in ipairs(targets) do
+    EnvWriter.rewriteAutomationItem(tgt.env, tgt.ai_idx, pts)
+    total_pts = total_pts + #pts
+  end
+  reaper.PreventUIRefresh(-1)
+  reaper.UpdateArrange()
+
+  local tag = makeTag({ is_item_env=false, tr_num=targets[1].track_num, n_items=#targets })
+  Logger.ok(string.format("✔ [%s] %s – %d AI replaced | %.0f%%  %d pts",
+    tag, targets[1].ename, #targets, State.morph * 100, total_pts))
+end
+
+-- Writes the morph as an automation item for each resolved target.
+-- Priority (EnvWriter.pickAITargets): razor edit > selected automation items
+-- (replaced in place) > time selection. For razor / time selection, an AI
+-- already sitting on exactly the same bounds is overwritten instead of
+-- stacking a new one on top. Not supported on take/item-FX envelopes or the
+-- Tempo Map.
 function M.generateAutomationItem()
+  local ai_targets = EnvWriter.getAIReplaceTargets()
+  if ai_targets then
+    replaceSelectedAIs(ai_targets)
+    return
+  end
+
   local ctx = prepareWrite()
   if not ctx then return end
 
@@ -284,26 +409,35 @@ function M.generateAutomationItem()
     return
   end
 
-  local tgt = ctx.targets[1]
-  tgt.pts = MorphEngine.buildMorphSamples(nil, nil)
-  local _, tgt_ename = reaper.GetEnvelopeName(tgt.env)
-  if tgt_ename == "Tempo map" then
-    Logger.error("⚠  Automation items not supported on Tempo track — use Envelope Points")
-    return
+  reaper.PreventUIRefresh(1)
+  local total_pts  = 0
+  local n_inserted = 0
+  local n_replaced = 0
+
+  for _, tgt in ipairs(ctx.targets) do
+    local _, tgt_ename = reaper.GetEnvelopeName(tgt.env)
+    if tgt_ename == "Tempo map" then
+      Logger.error("⚠  Automation items not supported on Tempo track — use Envelope Points")
+    else
+      -- Rebuild pts without neighbor values: AI containers don't need edge continuity.
+      tgt.pts = MorphEngine.buildMorphSamples(nil, nil)
+      local ai_idx, replaced = EnvWriter.commitOrReplaceAutomationItem(tgt.env, tgt.pts, tgt.ts_s, tgt.ts_e)
+      if ai_idx >= 0 then
+        total_pts = total_pts + #tgt.pts
+        if replaced then n_replaced = n_replaced + 1 else n_inserted = n_inserted + 1 end
+      else
+        Logger.error("⚠  InsertAutomationItem failed")
+      end
+    end
   end
 
-  reaper.PreventUIRefresh(1)
-  local ai_idx = EnvWriter.commitAutomationItem(tgt.env, tgt.pts, tgt.ts_s, tgt.ts_e)
   reaper.PreventUIRefresh(-1)
-
   reaper.UpdateArrange()
 
-  if ai_idx >= 0 then
-    local tag = makeTag({ is_item_env=false, tr_num=tgt.tr_num, n_items=1 })
-    Logger.ok(string.format("✔ [%s] %s – AI inserted | %.0f%%  %d pts",
-      tag, tgt.ename, State.morph * 100, #tgt.pts))
-  else
-    Logger.error("⚠  InsertAutomationItem failed")
+  if n_inserted + n_replaced > 0 then
+    local tag = makeTag({ is_item_env=false, tr_num=ctx.targets[1].tr_num, n_items=n_inserted + n_replaced })
+    Logger.ok(string.format("✔ [%s] %s – %d AI inserted, %d replaced | %.0f%%  %d pts",
+      tag, ctx.ename, n_inserted, n_replaced, State.morph * 100, total_pts))
   end
 end
 

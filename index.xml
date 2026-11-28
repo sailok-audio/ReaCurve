@@ -3,9 +3,43 @@
 
   <category name=".">
 
-    <reapack name="00_ReaCurve_Main.lua" type="script" desc="ReaCurve Suite - MORPH LFO RAND SCULPT">
-      <version name="1.0.0" author="sailok" time="2026-04-01T00:00:00Z">
-        <changelog><![CDATA[Initial release]]></changelog>
+    <reapack name="00_ReaCurve_Main.lua" type="script" desc="ReaCurve Suite - MORPH LFO RAND SCULPT DRAW">
+      <version name="1.1.0" author="sailok" time="2026-10-27T00:00:00Z">
+        <changelog><![CDATA[
+New tool: DRAW
+- Envelope painter: draw shapes freely or by placing points, adjust curvature per
+  segment, fill with repeating shapes, then insert as envelope points or an
+  automation item. Fifth tab of the hub, also available as a standalone action.
+
+Targets and workflow
+- Razor edit: envelope-lane razor areas are now write targets (RAND, LFO, MORPH),
+  across several tracks at once.
+- Multiple selected media items with take FX envelopes are written in one pass;
+  a lane-selection popup appears when several FX lanes are visible.
+- Automation items: selected AIs are replaced in place instead of stacking a new AI
+  on top (RAND, LFO, MORPH). Re-generating over the same razor area or time selection
+  overwrites the AI already sitting on those bounds. Priority: razor edit > selected
+  AIs > time selection. AIs created by the generators are left deselected.
+
+Curves
+- Exact REAPER bezier model (new lib/CommonFunction/Bezier.lua): tension-driven
+  cubic bezier with neighbor-aware continuity, used by all previews and
+  interpolation (RAND, LFO, MORPH).
+
+MORPH
+- Load a source from a file (REAPER envelope point data) via the slot buttons.
+- The AI clicked for a capture is deselected afterwards; the AI selection present
+  before a capture is no longer restored.
+
+Envelopes
+- Volume envelope range detection reworked (BR_EnvGetProperties first, updated
+  REAPER volenvrange raw values for 0 / +6 / +12 / +24 dB).
+
+UI and fixes
+- Amplitude range labels show percentages.
+- ReaImGui BeginGroup / EndGroup boundary fixes in sliders (newer ReaImGui builds).
+- MORPH slot layout and various fixes.
+]]></changelog>
 
         <!-- Main hub -->
         <source file="00_ReaCurve_Main.lua" main="main"
@@ -20,8 +54,12 @@
           >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/ReaCurve_RAND.lua</source>
         <source file="ReaCurve_SCULPT.lua" main="main"
           >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/ReaCurve_SCULPT.lua</source>
+        <source file="ReaCurve_DRAW.lua" main="main"
+          >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/ReaCurve_DRAW.lua</source>
 
         <!-- Common libraries (not in action list) -->
+        <source file="lib/CommonFunction/Bezier.lua" main="false"
+          >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/CommonFunction/Bezier.lua</source>
         <source file="lib/CommonFunction/EnvConvert.lua" main="false"
           >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/CommonFunction/EnvConvert.lua</source>
         <source file="lib/CommonFunction/EnvWriter.lua" main="false"
@@ -54,6 +92,18 @@
           >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/CommonFunction/UI/Toggle.lua</source>
         <source file="lib/CommonFunction/UI/Widgets.lua" main="false"
           >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/CommonFunction/UI/Widgets.lua</source>
+
+        <!-- DRAW module -->
+        <source file="lib/DRAW/DRAWConfig.lua" main="false"
+          >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/DRAW/DRAWConfig.lua</source>
+        <source file="lib/DRAW/DRAWEngine.lua" main="false"
+          >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/DRAW/DRAWEngine.lua</source>
+        <source file="lib/DRAW/DRAWLoad.lua" main="false"
+          >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/DRAW/DRAWLoad.lua</source>
+        <source file="lib/DRAW/DRAWState.lua" main="false"
+          >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/DRAW/DRAWState.lua</source>
+        <source file="lib/DRAW/DRAWWrite.lua" main="false"
+          >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/DRAW/DRAWWrite.lua</source>
 
         <!-- LFO module -->
         <source file="lib/LFO/LFOConfig.lua" main="false"
@@ -98,6 +148,8 @@
           >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/SCULPT/SCULPTWrite.lua</source>
 
         <!-- UI panels -->
+        <source file="lib/UI/DRAWPanel.lua" main="false"
+          >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/UI/DRAWPanel.lua</source>
         <source file="lib/UI/LFOPanel.lua" main="false"
           >https://raw.githubusercontent.com/sailok-audio/ReaCurve/main/lib/UI/LFOPanel.lua</source>
         <source file="lib/UI/MORPHPanel.lua" main="false"

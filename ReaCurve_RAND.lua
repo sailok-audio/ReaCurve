@@ -1,6 +1,6 @@
 -- @description ReaCurve - RAND (Random Envelope Generator)
 -- @author sailok
--- @version 1.0.0
+-- @version 1.1.0
 -- @about
 --   Procedurally generates random automation with configurable
 --   ranges, amplitude scaling and offset parameters.
@@ -56,6 +56,7 @@ local Generator       = require("Generator")
 local Logger          = require("Logger")
 local Theme           = require("Theme")
 local ReaperUtils     = require("ReaperUtils")
+local EnvWriter       = require("EnvWriter")
 local RANDPanel       = require("RANDPanel")
 local Widgets         = require("Widgets")
 
@@ -69,6 +70,10 @@ function RAND_Tool.drawUI(ctx)
   local cfg = RANDConfig
 
   local ctx_info = ReaperUtils.getContextInfo()
+  -- Selected automation items as AI-button target (replaced in place), per
+  -- EnvWriter.pickAITargets: razor > selected AIs > time selection.
+  ctx_info.ai_targets = EnvWriter.pickAITargets(EnvWriter.getSelectedAITargets(),
+    ctx_info.razor_count ~= nil)
 
   -- Build params and refresh preview
   local range  = cfg.AMP_RANGES[S.amp_range] or cfg.AMP_RANGES[1]

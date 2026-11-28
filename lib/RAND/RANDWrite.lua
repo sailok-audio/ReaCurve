@@ -25,6 +25,7 @@ local _last_ts_e      = -1
 local _last_division  = -1
 local _last_n_items   = -1
 local _last_item_ptr  = nil
+local _last_ai_sig    = ""
 
 -- ── Value conversion (via CommonFunction/EnvConvert) ────────
 local toEnvValue   = EnvConvert.toEnvValue
@@ -77,100 +78,156 @@ local function effectiveAmpRange(range)
 end
 
 -- ── Public: envelope points ───────────────────────────────────
+-- Writes random envelope points to each resolved target.
+-- Razor edit envelope-lane areas take priority over time selection / item selection.
 function M.generateEnvelopePoints()
   local S      = GeneratorState
-  local env, ts_s, ts_e, time_offset = EnvWriter.resolveTarget()
-  if not env then return end
+  local targets = EnvWriter.resolveTargets()
+  if not targets then return end
 
-  local range        = GeneratorConfig.AMP_RANGES[S.amp_range] or GeneratorConfig.AMP_RANGES[1]
+  local range          = GeneratorConfig.AMP_RANGES[S.amp_range] or GeneratorConfig.AMP_RANGES[1]
   local eff_lo, eff_hi = effectiveAmpRange(range)
-  local params       = buildParams(eff_lo, eff_hi)
-
-  -- In grid mode, snap the time selection boundaries to the nearest grid lines
-  if S.gen_mode == "grid" then
-    ts_s = snapToGrid(ts_s)
-    ts_e = snapToGrid(ts_e)
-  end
-
-  local pts
-  if S.gen_mode == "grid" then
-    pts = Generator.generateGrid(params, getGridDivisions(ts_s, ts_e))
-  else
-    pts = Generator.generateFree(params)
-  end
-
-  local ts_len = ts_e - ts_s
-  -- Take envelopes use times relative to item start (time_offset).
-  -- Track envelopes: time_offset = 0, so rel_s == ts_s.
-  local rel_s  = ts_s - time_offset
-  local rel_e  = ts_e - time_offset
-
-  local conv         = EnvUtils.detectConverter(env)
-  local lo, hi, mode = EnvUtils.resolveRange(env)
-  local v_start, v_end = readBoundaryValues(env, rel_s, rel_e)
-
-  local GUARD = math.max(0.001, ts_len * 0.001)
+  local params         = buildParams(eff_lo, eff_hi)
 
   reaper.PreventUIRefresh(1)
-  reaper.DeleteEnvelopePointRangeEx(env, -1, rel_s - 0.0001, rel_e + 0.0001)
+  local total_pts = 0
 
-  if v_start then
-    reaper.InsertEnvelopePointEx(env, -1, rel_s,
-      toEnvValue(v_start, conv, lo, hi, mode), 0, 0, false, true)
+  for _, tgt in ipairs(targets) do
+    local env, ts_s, ts_e, time_offset = tgt.env, tgt.ts_s, tgt.ts_e, tgt.time_offset
+
+    -- In grid mode, snap the time boundaries to the nearest grid lines.
+    if S.gen_mode == "grid" then
+      ts_s = snapToGrid(ts_s)
+      ts_e = snapToGrid(ts_e)
+    end
+
+    local ts_len = ts_e - ts_s
+    -- Take envelopes use times relative to item start (time_offset).
+    -- Track envelopes: time_offset = 0, so rel_s == ts_s.
+    local rel_s  = ts_s - time_offset
+    local rel_e  = ts_e - time_offset
+
+    local pts
+    if S.gen_mode == "grid" then
+      pts = Generator.generateGrid(params, getGridDivisions(ts_s, ts_e))
+    else
+      pts = Generator.generateFree(params)
+    end
+
+    local conv         = EnvUtils.detectConverter(env)
+    local lo, hi, mode = EnvUtils.resolveRange(env)
+    local v_start, v_end = readBoundaryValues(env, rel_s, rel_e)
+
+    local GUARD = math.max(0.001, ts_len * 0.001)
+
+    reaper.DeleteEnvelopePointRangeEx(env, -1, rel_s - 0.0001, rel_e + 0.0001)
+
+    if v_start then
+      reaper.InsertEnvelopePointEx(env, -1, rel_s,
+        toEnvValue(v_start, conv, lo, hi, mode), 0, 0, false, true)
+    end
+    if v_end then
+      reaper.InsertEnvelopePointEx(env, -1, rel_e,
+        toEnvValue(v_end, conv, lo, hi, mode), 0, 0, false, true)
+    end
+
+    EnvWriter.insertPoints(env, pts, rel_s + GUARD, ts_len - 2 * GUARD)
+    reaper.Envelope_SortPointsEx(env, -1)
+    total_pts = total_pts + #pts
   end
-  if v_end then
-    reaper.InsertEnvelopePointEx(env, -1, rel_e,
-      toEnvValue(v_end, conv, lo, hi, mode), 0, 0, false, true)
-  end
 
-  EnvWriter.insertPoints(env, pts, rel_s + GUARD, ts_len - 2 * GUARD)
-
-  reaper.Envelope_SortPointsEx(env, -1)
   reaper.PreventUIRefresh(-1)
   reaper.UpdateArrange()
-
-  Logger.ok(string.format("✔ %d envelope points written", #pts + 2))
+  Logger.ok(string.format("✔ %d envelope points written", total_pts + 2 * #targets))
 end
 
 -- ── Public: automation item ───────────────────────────────────
+-- Replaces the content of every selected automation item in place.
+-- The AI bounds are used as-is (no grid snapping). Every AI receives the
+-- same generated pattern (same seed), like any other multi-target write.
+local function replaceSelectedAIs(params, targets)
+  local S = GeneratorState
+  reaper.PreventUIRefresh(1)
+  local total_pts = 0
+  for _, tgt in ipairs(targets) do
+    local pts
+    if S.gen_mode == "grid" then
+      pts = Generator.generateGrid(params, getGridDivisions(tgt.ts_s, tgt.ts_e))
+    else
+      pts = Generator.generateFree(params)
+    end
+    EnvWriter.rewriteAutomationItem(tgt.env, tgt.ai_idx, pts)
+    total_pts = total_pts + #pts
+  end
+  reaper.PreventUIRefresh(-1)
+  reaper.UpdateArrange()
+  Logger.ok(string.format("✔ %d automation item(s) replaced — %d pts", #targets, total_pts))
+end
+
+-- Writes an automation item for each resolved target.
+-- Priority (EnvWriter.pickAITargets): razor edit > selected automation items
+-- (replaced in place) > time selection / item selection.
+-- For razor / time selection, an AI already sitting on exactly the same
+-- bounds is overwritten instead of stacking a new one on top.
 function M.generateAutomationItem()
   local S      = GeneratorState
-  local env, ts_s, ts_e, time_offset = EnvWriter.resolveTarget()
-  if not env then return end
-  if time_offset ~= 0 then
-    Logger.error("⚠  Automation items not supported on take FX envelopes — use Envelope Points") ; return
-  end
-
-  local _, en = reaper.GetEnvelopeName(env)
-  if en == "Tempo map" then
-    Logger.error("⚠  Automation items not supported on Tempo track") ; return
-  end
-  local range        = GeneratorConfig.AMP_RANGES[S.amp_range] or GeneratorConfig.AMP_RANGES[1]
+  local range          = GeneratorConfig.AMP_RANGES[S.amp_range] or GeneratorConfig.AMP_RANGES[1]
   local eff_lo, eff_hi = effectiveAmpRange(range)
-  local params       = buildParams(eff_lo, eff_hi)
+  local params         = buildParams(eff_lo, eff_hi)
 
-  -- Snap time selection to grid in grid mode
-  if S.gen_mode == "grid" then
-    ts_s = snapToGrid(ts_s)
-    ts_e = snapToGrid(ts_e)
+  -- Selected AIs are the targets when the priority rule says so.
+  local ai_targets = EnvWriter.getAIReplaceTargets()
+  if ai_targets then
+    replaceSelectedAIs(params, ai_targets)
+    return
   end
 
-  local pts
-  if S.gen_mode == "grid" then
-    pts = Generator.generateGrid(params, getGridDivisions(ts_s, ts_e))
-  else
-    pts = Generator.generateFree(params)
-  end
+  local targets = EnvWriter.resolveTargets()
+  if not targets then return end
 
   reaper.PreventUIRefresh(1)
-  local ai_idx = EnvWriter.commitAutomationItem(env, pts, ts_s, ts_e)
+  local total_pts  = 0
+  local n_inserted = 0
+  local n_replaced = 0
+
+  for _, tgt in ipairs(targets) do
+    local env, ts_s, ts_e, time_offset = tgt.env, tgt.ts_s, tgt.ts_e, tgt.time_offset
+    local _, en = reaper.GetEnvelopeName(env)
+
+    if time_offset ~= 0 then
+      Logger.error("⚠  Automation items not supported on take FX envelopes — use Envelope Points")
+    elseif en == "Tempo map" then
+      Logger.error("⚠  Automation items not supported on Tempo track")
+    else
+      -- Snap time boundaries to grid in grid mode.
+      if S.gen_mode == "grid" then
+        ts_s = snapToGrid(ts_s)
+        ts_e = snapToGrid(ts_e)
+      end
+
+      local pts
+      if S.gen_mode == "grid" then
+        pts = Generator.generateGrid(params, getGridDivisions(ts_s, ts_e))
+      else
+        pts = Generator.generateFree(params)
+      end
+
+      local ai_idx, replaced = EnvWriter.commitOrReplaceAutomationItem(env, pts, ts_s, ts_e)
+      if ai_idx >= 0 then
+        total_pts = total_pts + #pts
+        if replaced then n_replaced = n_replaced + 1 else n_inserted = n_inserted + 1 end
+      else
+        Logger.error("⚠  InsertAutomationItem failed")
+      end
+    end
+  end
+
   reaper.PreventUIRefresh(-1)
   reaper.UpdateArrange()
 
-  if ai_idx >= 0 then
-    Logger.ok(string.format("✔ Automation item inserted — %d pts", #pts))
-  else
-    Logger.error("⚠  InsertAutomationItem failed")
+  if n_inserted + n_replaced > 0 then
+    Logger.ok(string.format("✔ %d automation item(s) inserted, %d replaced — %d pts",
+      n_inserted, n_replaced, total_pts))
   end
 end
 
@@ -190,19 +247,27 @@ end
 function M.refreshPreview(State, params)
   -- Detect changes every frame regardless of mode:
   -- item selection, time selection, grid division (grid mode only)
+  -- Selected AIs define the range unless a razor edit exists.
+  local ai_targets = EnvWriter.getAIReplaceTargets()
   do
     local n_items    = reaper.CountSelectedMediaItems(0)
     local item_ptr   = n_items > 0 and reaper.GetSelectedMediaItem(0, 0) or nil
     local ts_s_raw, ts_e_raw = reaper.GetSet_LoopTimeRange2(0, false, false, 0, 0, false)
     local _, division        = reaper.GetSetProjectGrid(0, false)
+    -- AI signature: count + first AI bounds (detects selection / move / resize)
+    local ai_sig = ai_targets
+      and string.format("%d|%.6f|%.6f", #ai_targets, ai_targets[1].ts_s, ai_targets[1].ts_e)
+      or ""
     if n_items   ~= _last_n_items
     or item_ptr  ~= _last_item_ptr
     or ts_s_raw  ~= _last_ts_s
     or ts_e_raw  ~= _last_ts_e
+    or ai_sig    ~= _last_ai_sig
     or (State.gen_mode == "grid" and division ~= _last_division) then
       _last_n_items, _last_item_ptr   = n_items, item_ptr
       _last_ts_s, _last_ts_e          = ts_s_raw, ts_e_raw
       _last_division                  = division
+      _last_ai_sig                    = ai_sig
       State.preview_dirty = true
     end
   end
@@ -210,14 +275,20 @@ function M.refreshPreview(State, params)
   if not State.preview_dirty then return end
   State.preview_dirty = false
 
-  -- Resolve the effective range the same way resolveTarget will
-  local eff_s, eff_e = EnvWriter.getEffectiveRange()
+  -- Resolve the effective range the same way the write will:
+  -- selected AI bounds (never snapped), otherwise getEffectiveRange().
+  local eff_s, eff_e
+  if ai_targets then
+    eff_s, eff_e = ai_targets[1].ts_s, ai_targets[1].ts_e
+  else
+    eff_s, eff_e = EnvWriter.getEffectiveRange()
+  end
 
   local divisions
   if State.gen_mode == "grid" then
     if eff_s then
-      local snapped_s = snapToGrid(eff_s)
-      local snapped_e = snapToGrid(eff_e)
+      local snapped_s = ai_targets and eff_s or snapToGrid(eff_s)
+      local snapped_e = ai_targets and eff_e or snapToGrid(eff_e)
       if snapped_e - snapped_s > 0.01 then
         divisions = getGridDivisions(snapped_s, snapped_e)
       end
@@ -252,7 +323,9 @@ function M.rebuildPreviewCurve(State, params)
 
   -- For Bezier: inject ghost boundary neighbors so edge segments
   -- render with the real envelope values. Re-read every call (cheap).
-  if params.shape == 5 then
+  -- Skipped when an automation item is the target: its content is
+  -- self-contained, so outside envelope values have no influence.
+  if params.shape == 5 and not EnvWriter.getAIReplaceTargets() then
     local env = reaper.GetSelectedEnvelope(0)
     if env then
       local eff_s, eff_e, time_offset = EnvWriter.getEffectiveRange()

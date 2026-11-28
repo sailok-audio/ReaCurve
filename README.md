@@ -27,7 +27,7 @@ Generates automation shapes based on geometric polygon patterns.
 - **Curve modes** — Off, Sinus, Alternate, Wave, Waveform Fold, Glitch
 - **Cycle control** — Fixed count or grid-aligned
 - **Quantize & align** — Snap vertices to a fixed grid
-- **Amplitude ranges** — 4 presets (±100, ±50, 0→+100, -100→0)
+- **Amplitude ranges** — 4 presets (±100%, ±50%, 0→+100%, -100→0%)
 - **Preset system** — File-based presets (`.lua`) saved in `LFOPresets/`, includes 9 built-in presets
 - **Precision presets** — 5-tier quality control (Ultra-Precise → Aggressive)
 
@@ -53,6 +53,30 @@ Morphs smoothly between two captured envelope snapshots.
 - **Point reduction** — `shapeFit` algorithm: greedy forward scan + backward merge, keeps visual fidelity within a configurable error threshold
 - **Precision presets** — 5 tiers from 0.10% to 3.00% max error
 - **Preview** — Dual mini-graphs of the two captured sources
+- **File sources** — Load a source from a file containing REAPER envelope point data
+
+---
+
+## Targets and automation items
+
+All generators share the same target rules:
+
+- **Razor edit** — Envelope-lane razor areas are written in one pass, across several tracks
+- **Media items** — Selected items with take FX envelopes; a popup asks which lane when several are visible
+- **Time selection** — On the selected envelope lane
+- **Automation items** — Selected AIs are replaced in place instead of stacking a new AI on top. Priority: razor edit > selected AIs > time selection. Re-generating over the same razor area or time selection overwrites the AI already sitting on those bounds
+
+---
+
+## What's new in 1.1.0
+
+- **Razor edit support** — Envelope-lane razor areas as write targets, multi-track
+- **Multi-item writing** — Several selected media items at once, with lane-selection popup
+- **Automation item replacement** — Selected AIs are rewritten in place; same-bounds AIs are overwritten instead of duplicated; generated AIs are left deselected
+- **Exact bezier model** — New `Bezier.lua` reproduces REAPER's tension bezier with neighbor-aware continuity, used by all previews and interpolation
+- **MORPH** — Load a source from a file; the AI clicked for a capture is deselected afterwards
+- **Volume envelopes** — Range detection reworked for 0 / +6 / +12 / +24 dB envelopes
+- **UI** — Amplitude range labels in percent, ReaImGui group-boundary fixes for newer ReaImGui builds
 
 ---
 
@@ -75,6 +99,7 @@ ReaCurve/
 │   ├── SCULPT/               # SCULPT logic (engine, state, writer)
 │   ├── UI/                   # Per-tool panel drawing (LFOPanel, MORPHPanel, …)
 │   └── CommonFunction/       # Shared utilities
+│       ├── Bezier.lua            # Exact REAPER bezier curve model
 │       ├── EnvConvert.lua        # Linear ↔ envelope value conversion
 │       ├── EnvelopeUtils.lua     # Range detection, normalization
 │       ├── EnvWriter.lua         # Shared envelope write operations

@@ -15,17 +15,28 @@ ScaleConverter.__index = ScaleConverter
 
 -- ── Volume calibration data ───────────────────────────────────
 -- Piecewise curve calibrated against REAPER measurements:
---   raw=3 ( 0dB): 0.25→-40dB  0.50→-20dB  0.75→ -9dB
---   raw=2 (+6dB): 0.25→-35dB  0.50→-16dB  0.75→-3.5dB
---   raw=6(+12dB): 0.25→-30dB  0.50→-11dB  0.75→+2.2dB
---   raw=7(+24dB): 0.25→-23dB  0.50→-2.2dB 0.75→+12dB
+--   0 dB : 0.25→-40dB  0.50→-20dB  0.75→ -9dB
+--   +6 dB: 0.25→-35dB  0.50→-16dB  0.75→-3.5dB
+--  +12 dB: 0.25→-30dB  0.50→-11dB  0.75→+2.2dB
+--  +24 dB: 0.25→-23dB  0.50→-2.2dB 0.75→+12dB
+--
+-- SNM_GetIntConfigVar("volenvrange") raw values observed across REAPER builds:
+--   Current builds : raw 1=0dB  0=+6dB  4=+12dB  5=+24dB  (confirmed: 1 and 5)
+--   Older builds   : raw 3=0dB  2=+6dB  6=+12dB  7=+24dB  (original calibration)
+-- Both sets are kept so the converter works on all versions.
 local VOL_PARAMS = {
+  -- Current REAPER raw values (confirmed: raw=1→0dB, raw=5→+24dB; inferred: raw=0→+6dB, raw=4→+12dB)
+  [1] = { split=1.0000, n=3.3219, max_db= 0 },
+  [0] = { split=0.8421, n=3.3180, max_db= 6 },  -- +6 dB; also safe fallback when var not found
+  [4] = { split=0.7083, n=3.3164, max_db=12 },
+  [5] = { split=0.5387, n=3.4490, max_db=24 },
+  -- Legacy raw values (older REAPER builds / different platforms)
   [3] = { split=1.0000, n=3.3219, max_db= 0 },
   [2] = { split=0.8421, n=3.3180, max_db= 6 },
   [6] = { split=0.7083, n=3.3164, max_db=12 },
   [7] = { split=0.5387, n=3.4490, max_db=24 },
 }
-local VOL_DB_TO_RAW = { [0]=3, [6]=2, [12]=6, [24]=7 }
+local VOL_DB_TO_RAW = { [0]=1, [6]=0, [12]=4, [24]=5 }
 
 -- ── Constructors ─────────────────────────────────────────────
 

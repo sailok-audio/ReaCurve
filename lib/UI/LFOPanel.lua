@@ -179,14 +179,54 @@ local function drawFloatSlider(ctx, id, label, v, vmin, vmax, fmt, w, dis, def, 
     { sld_h=sld_h or 16, gap=6, alpha=_draw_alpha, anchor_sx=anc_sx })
 end
 local function sliderPair(ctx, avw, gap, fn_a, fn_b) Slider.drawPair(ctx, avw, gap, fn_a, fn_b) end
+
+-- Ends a block whose last item is a slider (or a pair of sliders when
+-- is_pair): the next section title starts ~3 px under the value box instead
+-- of after the item spacings both the slider and the pair leave (4 px each).
+local function closeSliderBlock(ctx, is_pair)
+  local cx, cy = reaper.ImGui_GetCursorScreenPos(ctx)
+  -- cy = value-box bottom + 1 (+ 4 more after a pair); target = bottom + 3.
+  -- The Dummy adds one item spacing (4 px) back.
+  reaper.ImGui_SetCursorScreenPos(ctx, cx, cy - (is_pair and 6 or 2))
+  reaper.ImGui_Dummy(ctx, 0, 0)
+end
 local function drawToggle(ctx, id, w, h, la, lb, is_a)
   return Toggle.draw(ctx, id, w, h, la, lb, is_a)
 end
 
 
+-- ══ Polygon layout ════════════════════════════════════════════
+-- In a wide window the polygon sliders (Sides, Rotate | Phase, Align | Warp)
+-- go in a column to the right of the radar and its buttons instead of
+-- full-width rows above / below it, so they stop stretching across the
+-- window and the empty space around the radar is used. The column is capped
+-- and the whole block centred.
+local RADAR_BTN_COL_W = 120   -- buttons column right of the radar
+local RADAR_GAP_LR    = 20    -- radar | buttons
+local POLY_COL_GAP    = 24    -- buttons | slider column
+local POLY_COL_MIN    = 240   -- narrower than this: rows above / below
+local POLY_COL_MAX    = 420
+local _poly_col_h     = nil   -- slider column height, measured last frame
+
+-- Width the radar block lays out in: the window width with the scrollbar
+-- always reserved, so the layout does not jump when it appears.
+local function stableAvw(ctx)
+  local window_w = reaper.ImGui_GetWindowWidth(ctx)
+  local sb_w     = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ScrollbarSize())
+  return window_w - sb_w - 12
+end
+
+-- True when the slider column fits beside the radar and its buttons.
+local function polyWide(ctx)
+  return stableAvw(ctx) >= Cfg.RADAR_SIZE + RADAR_GAP_LR + RADAR_BTN_COL_W + 4 + POLY_COL_GAP + POLY_COL_MIN
+end
+
 -- ══ Public panels ═════════════════════════════════════════════
 
+-- Sides slider above the radar (narrow windows only; in a wide window it
+-- heads the slider column drawn by drawRadarPanel).
 function M.drawPolygonPanel(ctx)
+  if polyWide(ctx) then return end
   local avw=select(1,reaper.ImGui_GetContentRegionAvail(ctx))
   local v=drawIntSlider(ctx,"sides","Sides",S.sides,Cfg.SIDES_MIN,Cfg.SIDES_MAX,avw,false,4,nil,16)
   if v~=S.sides then S.sides=v end
@@ -208,7 +248,7 @@ function M.drawAmplitudePanel(ctx)
   sliderPair(ctx,avw,4,
     function(w,anc) local v=drawFloatSlider(ctx,"amp","Amplitude",S.amp,0,1,"%.2f",w,false,1.0,anc); if v~=S.amp then S.amp=v end end,
     function(w,anc) local v=drawFloatSlider(ctx,"offset","Offset",S.offset,-1,1,"%.2f",w,false,0.0,anc); if v~=S.offset then S.offset=v end end)
-  reaper.ImGui_Dummy(ctx, avw, 3)
+  closeSliderBlock(ctx, true)
 end
 
 function M.drawCyclesPanel(ctx)
@@ -221,6 +261,7 @@ function M.drawCyclesPanel(ctx)
   local is_grid=(S.cycle_mode=="grid")
   local v=drawIntSlider(ctx,"cycles","Cycle Number",S.cycles,Cfg.CYCLES_MIN,Cfg.CYCLES_MAX,avw2,is_grid,4,nil,16)
   if not is_grid and v~=S.cycles then S.cycles=v end
+  closeSliderBlock(ctx, false)
 end
 
 function M.drawShapePanel(ctx)
@@ -348,19 +389,23 @@ function M.drawRadarPanel(ctx)
   local dl = reaper.ImGui_GetWindowDrawList(ctx)
   
   -- ANTI-JITTER CORRECTION
-  local window_w = reaper.ImGui_GetWindowWidth(ctx)
-  local sb_w     = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ScrollbarSize())
-  local stable_avw = window_w - sb_w - 12
+  local stable_avw = stableAvw(ctx)
   local avw = stable_avw
   local fh  = reaper.ImGui_GetTextLineHeight(ctx)
-  local btn_col_w = 120
-  local gap_lr    = 20
-  
+  local btn_col_w = RADAR_BTN_COL_W
+  local gap_lr    = RADAR_GAP_LR
+  local wide      = polyWide(ctx)
+
   -- radar size
   local size = math.min(Cfg.RADAR_SIZE, stable_avw - btn_col_w - gap_lr)
 
-	-- total width => radar + buttons
+	-- total width => radar + buttons (+ the slider column when wide)
 	local total_w = size + btn_col_w + gap_lr
+	local col_w   = 0
+	if wide then
+	  col_w   = math.min(POLY_COL_MAX, stable_avw - total_w - 4 - POLY_COL_GAP)
+	  total_w = total_w + 4 + POLY_COL_GAP + col_w
+	end
 
 	-- current position
 	local cur_x, cur_y = reaper.ImGui_GetCursorScreenPos(ctx)
@@ -437,12 +482,12 @@ function M.drawRadarPanel(ctx)
 
       local target_x, target_y
       if shift then
-        -- Shift : verrouille X, bouge verticalement
+        -- Shift: locks X, moves vertically
         local cur_rx, cur_ry = Geo.VRadarNorm(i)
         target_x = cx + cur_rx * maxR
         target_y = my
       elseif alt then
-        -- Alt : verrouille Y, bouge horizontalement
+        -- Alt: locks Y, moves horizontally
         local cur_rx, cur_ry = Geo.VRadarNorm(i)
         target_x = mx
         target_y = cy + cur_ry * maxR
@@ -666,6 +711,41 @@ function M.drawRadarPanel(ctx)
     _ui_advanced and "Mirror polygon around \nvertical axis" or "Mirror polygon around \nvertical axis")
   btn_sy = btn_sy + btn_h + btn_gap
 
+  -- Wide window: the sliders in a column right of the buttons, vertically
+  -- centred on the radar (height measured on the previous frame).
+  if wide then
+    local col_x  = ox + size + gap_lr + btn_col_w + 4 + POLY_COL_GAP
+    local col_y0 = oy + math.max(0, math.floor((size - (_poly_col_h or size)) * 0.5))
+    reaper.ImGui_SetCursorScreenPos(ctx, col_x, col_y0)
+    local v = drawIntSlider(ctx,"sides","Sides",S.sides,Cfg.SIDES_MIN,Cfg.SIDES_MAX,col_w,false,4,col_x,16)
+    if v~=S.sides then S.sides=v end
+    local _, y1 = reaper.ImGui_GetCursorScreenPos(ctx)
+    reaper.ImGui_SetCursorScreenPos(ctx, col_x, y1 + 3)
+    sliderPair(ctx,col_w,4,
+      function(w,anc) local v2=drawFloatSlider(ctx,"phase2","Rotate",S.phase,0,1,"%.2f",w,false,0.0,anc); if v2~=S.phase then S.phase=v2 end end,
+      function(w,anc) local v2=drawFloatSlider(ctx,"slide2","Phase",S.path_slide,0,1,"%.2f",w,false,0.0,anc); if v2~=S.path_slide then S.path_slide=v2 end end)
+    local a_aw, vis_aw = sectionAlpha("radar_advanced", _ui_advanced)
+    if vis_aw then
+      _draw_alpha = a_aw
+      if a_aw < 1.0 then reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_Alpha(), a_aw) end
+      local _, y2 = reaper.ImGui_GetCursorScreenPos(ctx)
+      reaper.ImGui_SetCursorScreenPos(ctx, col_x, y2 + 3)
+      sliderPair(ctx,col_w,4,
+        function(w,anc) local v2=drawFloatSlider(ctx,"align2","Align",S.align,0,1,"%.2f",w,false,0.0,anc); if v2~=S.align then S.align=v2 end end,
+        function(w,anc) local v2=drawFloatSlider(ctx,"warp2","Warp",S.warp,-1,1,"%.2f",w,false,0.0,anc); if v2~=S.warp then S.warp=v2 end end)
+      if a_aw < 1.0 then reaper.ImGui_PopStyleVar(ctx) end
+      _draw_alpha = 1.0
+    end
+    -- Below the taller of the radar and the column; the column ends with a
+    -- pair (value-box bottom + 5 here), the next title ~3 px under either.
+    local _, col_end = reaper.ImGui_GetCursorScreenPos(ctx)
+    _poly_col_h = col_end - 4 - col_y0
+    local bottom = math.max(oy + size + 6, col_end - 2)
+    reaper.ImGui_SetCursorScreenPos(ctx, cur_x, bottom - 4)
+    reaper.ImGui_Dummy(ctx, 0, 0)
+    return
+  end
+
   -- Advance cursor past radar row
   reaper.ImGui_SetCursorScreenPos(ctx,ox,oy+size+2)
   reaper.ImGui_Dummy(ctx,avw,2)
@@ -676,19 +756,19 @@ function M.drawRadarPanel(ctx)
   sliderPair(ctx,gavw,4,
     function(w,anc) local v=drawFloatSlider(ctx,"phase2","Rotate",S.phase,0,1,"%.2f",w,false,0.0,anc); if v~=S.phase then S.phase=v end end,
     function(w,anc) local v=drawFloatSlider(ctx,"slide2","Phase",S.path_slide,0,1,"%.2f",w,false,0.0,anc); if v~=S.path_slide then S.path_slide=v end end)
-  reaper.ImGui_Dummy(ctx, gavw, 3)
   -- Row 2: Align | Warp — advanced only, fade in/out via sectionAlpha
   local a_aw, vis_aw = sectionAlpha("radar_advanced", _ui_advanced)
   if vis_aw then
     _draw_alpha = a_aw
     if a_aw < 1.0 then reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_Alpha(), a_aw) end
+    reaper.ImGui_Dummy(ctx, gavw, 3)  -- space between the two slider rows
     sliderPair(ctx,gavw,4,
       function(w,anc) local v=drawFloatSlider(ctx,"align2","Align",S.align,0,1,"%.2f",w,false,0.0,anc); if v~=S.align then S.align=v end end,
       function(w,anc) local v=drawFloatSlider(ctx,"warp2","Warp",S.warp,-1,1,"%.2f",w,false,0.0,anc); if v~=S.warp then S.warp=v end end)
-    reaper.ImGui_Dummy(ctx, gavw, 3)
     if a_aw < 1.0 then reaper.ImGui_PopStyleVar(ctx) end
     _draw_alpha = 1.0
   end
+  closeSliderBlock(ctx, true)
 end
 
 -- ══ Preview ═══════════════════════════════════════════════════
@@ -805,11 +885,11 @@ function M.drawPreviewPanel(ctx)
   -- Y axis: grid lines inside box + labels outside left
   local rng = Cfg.AMP_RANGES[S.amp_range] or Cfg.AMP_RANGES[1]
   local y_marks = {
-    {v01=1.0, label="+100", a_line=0.18, a_txt=0.55},
-    {v01=0.75,label="+50",  a_line=0.10, a_txt=0.42},
-    {v01=0.5, label="0",    a_line=0.28, a_txt=0.70},
-    {v01=0.25,label="-50",  a_line=0.10, a_txt=0.42},
-    {v01=0.0, label="-100", a_line=0.18, a_txt=0.55},
+    {v01=1.0, label="+100%", a_line=0.18, a_txt=0.55},
+    {v01=0.75,label="+50%",  a_line=0.10, a_txt=0.42},
+    {v01=0.5, label="0%",    a_line=0.28, a_txt=0.70},
+    {v01=0.25,label="-50%",  a_line=0.10, a_txt=0.42},
+    {v01=0.0, label="-100%", a_line=0.18, a_txt=0.55},
   }
   for _,m in ipairs(y_marks) do
     local sy_m  = oy + h*(1-m.v01)
@@ -1100,7 +1180,7 @@ function M.drawPresetBar(ctx)
   reaper.ImGui_PopStyleColor(ctx, 4)
   reaper.ImGui_PopStyleVar(ctx, 2)
 
-  -- Helper : push style for themed modals
+  -- Helper: push style for themed modals
   local function pushModalStyle()
     -- Dim overlay fades out in sync with popup close animation
     local _fa = 1.0

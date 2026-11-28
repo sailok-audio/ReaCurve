@@ -34,7 +34,7 @@ local _sld_committed  = {}
 local _sld_drag_start = {}
 
 -- ── draw ─────────────────────────────────────────────────────
--- Retourne new_val (si opts.return_active : new_val, is_active)
+-- Returns new_val (if opts.return_active: new_val, is_active)
 function M.draw(ctx, id, label, value, v_min, v_max, fmt, w, disabled, is_int, default_val, opts)
   opts = opts or {}
 
@@ -85,7 +85,7 @@ function M.draw(ctx, id, label, value, v_min, v_max, fmt, w, disabled, is_int, d
   local sld_w = math.max(20, w - mar_l - mar_r)
   local sx    = sx_full + mar_l
 
-  -- Zone de hit
+  -- Hit area
   if disabled then reaper.ImGui_BeginDisabled(ctx) end
   reaper.ImGui_InvisibleButton(ctx, "##sld_"..id, w, sld_h)
   local hovered = reaper.ImGui_IsItemHovered(ctx)
@@ -128,7 +128,7 @@ function M.draw(ctx, id, label, value, v_min, v_max, fmt, w, disabled, is_int, d
   if is_int then new_val = math.floor(new_val + 0.5) end
   new_val = math.max(v_min, math.min(v_max, new_val))
 
-  -- Dessin track + fill + grab
+  -- Draw track + fill + grab
   local norm   = (v_max > v_min) and ((new_val - v_min) / (v_max - v_min)) or 0
   local gb     = 12
   local fill_x = sx + gb * 0.5 + norm * (sld_w - gb)
@@ -225,7 +225,7 @@ function M.draw(ctx, id, label, value, v_min, v_max, fmt, w, disabled, is_int, d
   return new_val
 end
 
--- ── Raccourcis ──────────────────────────────────────────────────
+-- ── Shortcuts ──────────────────────────────────────────────────
 
 function M.drawInt(ctx, id, label, value, v_min, v_max, w, disabled, default_val, opts)
   local v = M.draw(ctx, id, label, value, v_min, v_max, nil, w, disabled, true, default_val, opts)
@@ -246,7 +246,9 @@ function M.drawPair(ctx, avw, gap, fn_a, fn_b)
   local sx, sy  = reaper.ImGui_GetCursorScreenPos(ctx)
   local col2_sx = sx + half + gap
 
-  fn_a(half, nil)
+  -- The left one is anchored too, so a pair can start away from the left
+  -- edge (e.g. LFO's slider column beside the radar).
+  fn_a(half, sx)
   local _, sy_a = reaper.ImGui_GetCursorScreenPos(ctx)
 
   reaper.ImGui_SetCursorScreenPos(ctx, col2_sx, sy)

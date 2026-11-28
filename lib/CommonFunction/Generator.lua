@@ -7,6 +7,7 @@
 local M = {}
 
 local GeneratorConfig = require("RANDConfig")
+local Bezier          = require("Bezier")
 
 -- ── Seeded LCG RNG ───────────────────────────────────────────
 local function makeRng(seed)
@@ -35,57 +36,21 @@ end
 
 
 -- ── Curve interpolation ───────────────────────────────────────
--- Matches REAPER's internal shape rendering exactly.
---
--- Bezier (shape 5) with tension — matches REAPER's Envelope_Evaluate exactly:
---   base = smoothstep(t) = 3t²-2t³  (S-curve)
---   tc   = t + tension * (base - t)
---   tension =  0  → linear            (REAPER default at tension=0)
---   tension = +1  → smoothstep S-curve
---   tension = -1  → 2t - smoothstep   (anti-S / overshoot)
+-- Matches REAPER's internal shape rendering.
+-- Bezier (shape 5) is delegated to Bezier.lua (exact cubic bezier with
+-- tension-driven control points and C¹ neighbor adjustment).
 
-
+-- Interpolates between v0 and v1 at fraction t for a given REAPER shape.
+-- v_prev / v_next (optional) are the neighbor values used by the bezier
+-- continuity adjustment.
 local function interpShape(t, v0, v1, shape, tension, v_prev, v_next)
   if shape == 1 then return v0 end
+  if shape == 5 then return Bezier.eval(t, v0, v1, tension, v_prev, v_next) end
   local tc
   if     shape == 2 then tc = (1 - math.cos(t * math.pi)) * 0.5
   elseif shape == 3 then tc = 1 - (1 - t) * (1 - t)
   elseif shape == 4 then tc = t * t
-  elseif shape == 5 then
-  tension = tension or 0
-  local v   = math.abs(tension)
-  local dv  = v1 - v0
-
-  -- Normalized Catmull-Rom tangents (clamped to avoid overshoot)
-  local m1, m2
-  if math.abs(dv) > 1e-6 then
-    local raw_m1 = v_prev and (v1 - v_prev) / (2 * dv) or 0.625
-    local raw_m2 = v_next and (v_next - v0) / (2 * dv) or 0.625
-    m1 = math.max(0, math.min(1, raw_m1))
-    m2 = math.max(0, math.min(1, raw_m2))
-  else
-    m1, m2 = 0.625, 0.625
-  end
-
-  -- Base Hermite (tension=0) : correspond aux mesures REAPER
-  local h10 = t*t*t - 2*t*t + t
-  local h11 = t*t*t - t*t
-  local h01 = -2*t*t*t + 3*t*t
-  local tc_cr = h01 + h10 * m1 + h11 * m2
-
-  -- Extremes
-  local p1y, p2y
-  if tension >= 0 then p1y, p2y = 0, 1 - v
-  else                 p1y, p2y = v, 1 end
-  local inv_t    = 1 - t
-  local tc_bezier = 3*(inv_t^2)*t*p1y + 3*inv_t*(t^2)*p2y + t^3
-  local tc_power  = (tension >= 0) and (t^18) or (1-(1-t)^18)
-  local extreme   = tc_bezier + (tc_power - tc_bezier) * v
-
-  local v_curve = v ^ 0.1
-  tc = tc_cr + (extreme - tc_cr) * v_curve
-  else
-    tc = t
+  else                   tc = t
   end
   return v0 + tc * (v1 - v0)
 end
@@ -186,54 +151,80 @@ local function evalPtsAt(pts, tn)
 end
 
 -- Builds a dense [{tn, v}] display array.
--- Strategy: for each segment between control points, sample at high density
--- PLUS add an exact sample at every control point to guarantee dots sit on the curve.
+-- Strategy: for each segment between control points, sample the interior at high
+-- density (endpoints excluded from the sampled loop).  All control points are then
+-- inserted directly with their exact p.v so that:
+--   (a) dots always sit on the curve, and
+--   (b) coincident points (step pairs sharing the same tn) both appear in the
+--       output and draw as a vertical step instead of a diagonal.
+-- evalPtsAt is intentionally NOT used for exact control-point entries because its
+-- binary search skips past the first of two duplicate-tn points, returning the
+-- second point's value and producing a wrong approach value.
 function M.buildPreview(pts)
   if #pts < 2 then return {} end
 
-  -- Minimum samples per segment (more for smooth bezier shapes)
+  -- Minimum samples per segment
   local seg_samples = 48
 
-  local out = {}
-  local seen = {}  -- deduplicate tn positions
+  local out  = {}
+  local seen = {}  -- deduplicate sampled (non-control-point) tn positions
+  local seq  = 0   -- monotonic counter for stable sort of equal-tn entries
 
+  -- Add an interior sample via evalPtsAt (deduplicated by rounded-tn key).
   local function addSample(tn)
     local key = math.floor(tn * 1000000 + 0.5)
     if seen[key] then return end
     seen[key] = true
-    out[#out+1] = { tn=tn, v=evalPtsAt(pts, tn) }
+    seq = seq + 1
+    out[#out + 1] = { tn = tn, v = evalPtsAt(pts, tn), _seq = seq }
   end
 
-  -- First point
-  addSample(0.0)
-
+  -- Sample segment interiors only (t0 and t1 are added by the control-point
+  -- loop below, so s runs from 1 to seg_samples-1, never reaching t1).
   for i = 1, #pts - 1 do
-    local t0 = pts[i].tn
-    local t1 = pts[i+1].tn
+    local t0   = pts[i].tn
+    local t1   = pts[i + 1].tn
     local span = t1 - t0
     if span > 1e-9 then
       if pts[i].shape == 1 then
-        -- Square: sample flat up to just before t1, then let t1 produce the jump.
-        -- This ensures the drawn line is nearly vertical (crisp step) not diagonal.
+        -- Square step: sample the flat region up to just before the edge;
+        -- t1 will be added by the control-point loop as the new level.
         for s = 1, seg_samples - 1 do
           addSample(t0 + span * s / seg_samples)
         end
         addSample(t1 - span * 0.0003)   -- last flat sample, right before the edge
       else
-        for s = 1, seg_samples do
+        -- All other shapes: interior samples only (s = 1 .. seg_samples - 1).
+        for s = 1, seg_samples - 1 do
           addSample(t0 + span * s / seg_samples)
         end
       end
     end
+    -- Zero-span (coincident) segments: both endpoints handled by the loop below.
   end
 
-  -- Guarantee exact sample at each control point (dot must be on curve)
+  -- Insert every control point directly with its exact v value.
+  -- Bypassing evalPtsAt here is critical: for two pts sharing the same tn,
+  -- evalPtsAt would return the second pt's value for both, collapsing the step.
+  -- Direct insertion gives each pt its own entry, and the stable sort below
+  -- preserves the original pts array order so the step draws correctly
+  -- (first pt on top, second pt below, vertical line between them).
   for _, p in ipairs(pts) do
-    addSample(p.tn)
+    seq = seq + 1
+    out[#out + 1] = { tn = p.tn, v = p.v, _seq = seq }
   end
 
-  -- Sort by tn
-  table.sort(out, function(a, b) return a.tn < b.tn end)
+  -- Stable sort: primary key = tn, secondary = _seq.
+  -- _seq preserves insertion order so coincident control points appear in
+  -- their original array sequence (pts[i] before pts[i+1]).
+  table.sort(out, function(a, b)
+    if a.tn ~= b.tn then return a.tn < b.tn end
+    return a._seq < b._seq
+  end)
+
+  -- Strip the temporary sequencing field before returning.
+  for _, s in ipairs(out) do s._seq = nil end
+
   return out
 end
 

@@ -1,7 +1,7 @@
 -- ============================================================
 --   CommonFunction/Toggle.lua
 --   Two-state toggle button, violet pill style.
---   Shared by: LFOPanel, RANDPanel, SCULPTPanel.
+--   Shared by: LFOPanel, RANDPanel, SCULPTPanel, DRAWPanel (Distribution).
 --
 --   Usage:
 --     local Toggle = require("Toggle")
@@ -31,7 +31,7 @@ function M.draw(ctx, id, w, h, label_a, label_b, is_a_active, opts)
   local hw     = math.floor((w - 2) / 2)
   local rad    = math.floor(h * 0.5)
 
-  -- Fond conteneur pill
+  -- Pill container background
   reaper.ImGui_DrawList_AddRectFilled(dl, sx, sy, sx+w, sy+h, T.hx(T.C_BG_MAIN, 0.70), rad)
   reaper.ImGui_DrawList_AddRect(dl,      sx, sy, sx+w, sy+h, T.hx(VI_ON_BRD, 0.45),    rad, 0, 1.0)
   -- Center separator
@@ -75,7 +75,7 @@ function M.draw(ctx, id, w, h, label_a, label_b, is_a_active, opts)
 
   if disabled then
     reaper.ImGui_EndDisabled(ctx)
-    -- Overlay semi-transparent pour visuellement griser (BeginDisabled n'affecte pas PushStyleColor)
+    -- Semi-transparent overlay to grey it out visually (BeginDisabled does not affect PushStyleColor)
     reaper.ImGui_DrawList_AddRectFilled(dl, sx, sy, sx+w, sy+h, T.hx(T.C_BG_MAIN, 0.58), rad)
   end
 

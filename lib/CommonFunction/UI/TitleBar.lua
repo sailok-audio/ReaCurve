@@ -16,7 +16,7 @@ local Theme = require("Theme")
 M.TITLE_H    = 20
 local HOVER_DELAY = 0.3
 
--- Palette (violet + rouge fermeture)
+-- Palette (violet + close-button red)
 local VI_HOV    = "#5C3DC8"
 local VI_BG     = "#4A32A8"
 local CLOSE_HOV = "#A82222"

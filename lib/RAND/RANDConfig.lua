@@ -36,10 +36,10 @@ M.RANDOM_SHAPE_POOL = { 0, 1, 2, 3, 4, 5 }
 -- ── Amplitude ranges ─────────────────────────────────────────
 -- lo / hi are normalized [0,1]: 0.5 = centre (0%), 0.0 = -100%, 1.0 = +100%.
 M.AMP_RANGES = {
-  { lo=0.0,  hi=1.0,  label="-100 / +100" },
-  { lo=0.25, hi=0.75, label=" -50 /  +50" },
-  { lo=0.0,  hi=0.5,  label="-100 /    0" },
-  { lo=0.5,  hi=1.0,  label="   0 / +100" },
+  { lo=0.0,  hi=1.0,  label="-100 / +100%" },
+  { lo=0.25, hi=0.75, label=" -50 /  +50%" },
+  { lo=0.0,  hi=0.5,  label="-100 /    0%" },
+  { lo=0.5,  hi=1.0,  label="   0 / +100%" },
 }
 
 -- Converts a normalized [0,1] value to a bipolar percentage string.

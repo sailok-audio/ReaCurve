@@ -7,13 +7,61 @@
 
 local M = {}
 
-local Theme  = require("Theme")
-local Logger = require("Logger")
-local T      = Theme
+local Theme     = require("Theme")
+local Logger    = require("Logger")
+local EnvWriter = require("EnvWriter")
+local T         = Theme
 
 -- ── Palette combo / section (violet) ─────────────────────────
 local VI_HOV = "#5C3DC8"
 local VI_BG  = "#4A32A8"
+
+-- ── Env-selection popup state ────────────────────────────────
+local POPUP_FADE_DUR     = 0.40
+local _env_sel_open      = false  -- flag: call OpenPopup this frame
+local _env_sel_cands     = nil    -- env_candidates from ctx_info
+local _env_sel_cb        = nil    -- callback to fire after env pick (single-item mode)
+local _env_sel_closing   = false  -- fade-out in progress
+local _env_sel_close_t   = nil
+local _env_sel_btn_cx    = 0      -- screen X center of the ENV POINTS button
+local _env_sel_btn_cy    = 0      -- screen Y center of the ENV POINTS button
+local _env_sel_popup_id  = "##env_sel_modal"  -- full popup id (title + ##id)
+
+-- Multi-item sequential popup queue.
+-- Active while processing a multi_item_plan that has ≥1 ambiguous item.
+-- _multi_direct   : accumulated resolved targets (direct + popup-confirmed).
+-- _multi_pending  : remaining ambiguous-item candidate lists to show popups for.
+-- _multi_total    : total ambiguous count, kept for progress display (e.g. "2/3").
+-- _multi_cb       : write callback to fire once all ambiguous items are resolved.
+local _multi_direct  = nil
+local _multi_pending = nil
+local _multi_total   = 0
+local _multi_cb      = nil
+
+-- Clears all multi-item queue state (used on cancel or completion).
+local function _clearMultiQueue()
+  _multi_direct  = nil
+  _multi_pending = nil
+  _multi_total   = 0
+  _multi_cb      = nil
+end
+
+local function _easeOut(t) return t * t * (3 - 2 * t) end
+
+-- Truncates a string to fit within max_chars, appending "…" if needed.
+local function _cropStr(s, max_chars)
+  if #s <= max_chars then return s end
+  return s:sub(1, max_chars - 1) .. "…"
+end
+
+-- Builds the popup id string: item/take name as title, ##env_sel_modal as anchor.
+local function _makePopupId(cands)
+  local take = cands and cands[1] and cands[1].parent_take
+  local name = (take and reaper.GetTakeName(take)) or ""
+  name = _cropStr(name, 30)
+  if name == "" then name = "Select FX Lane" end
+  return name .. "##env_sel_modal"
+end
 
 -- ── Section separator ─────────────────────────────────────────
 -- Standard separator: label + horizontal line.
@@ -472,7 +520,8 @@ end
 
 -- Draws the "AUTOMATION ITEM" insert button.
 -- Returns true if clicked while enabled.
-function M.drawAutoItemButton(ctx, dl, width, height, enabled)
+-- label (optional): overrides the default "AUTOMATION ITEM" caption.
+function M.drawAutoItemButton(ctx, dl, width, height, enabled, label)
   pushInsertStyle(ctx, enabled)
   local pressed = reaper.ImGui_Button(ctx, "##gen_ai", width, height)
   do
@@ -480,7 +529,7 @@ function M.drawAutoItemButton(ctx, dl, width, height, enabled)
     local bw, bh   = reaper.ImGui_GetItemRectSize(ctx)
     local ic_col   = T.hx(enabled and "#FFFFFF" or T.C_DISABLED, enabled and 0.9 or 0.45)
     local ic_brd   = T.hx(enabled and "#FFFFFF" or T.C_DISABLED, enabled and 0.75 or 0.30)
-    local lbl      = "AUTOMATION ITEM"
+    local lbl      = label or "AUTOMATION ITEM"
     local lbl_w, fh = reaper.ImGui_CalcTextSize(ctx, lbl)
     local ic_ow, ic_oh, gap = 28, 14, 12
 
@@ -502,21 +551,238 @@ function M.drawAutoItemButton(ctx, dl, width, height, enabled)
 end
 
 -- ── Shared INSERT panel (LFO + Generator) ────────────────────
--- on_pts / on_ai: callbacks called on click (include undo blocks if needed)
+-- on_pts / on_ai: callbacks called on click (include undo blocks if needed).
+-- When ctx_info.env_candidates is set (single item with 2+ visible take envelopes),
+-- clicking ENV POINTS opens a lane-selection popup instead of firing immediately.
+-- ctx_info.force_pts / ctx_info.force_ai (optional): enable the ENV POINTS /
+-- AUTO ITEM button for a target the caller resolves itself (DRAW: selected
+-- envelope points when there is no razor edit / time selection).
 function M.drawInsertPanel(ctx, dl, ctx_info, on_pts, on_ai, extra_cond)
   local avw     = select(1, reaper.ImGui_GetContentRegionAvail(ctx))
   local gbw     = math.floor((avw - 6) / 2)
   local gbh     = 38
   local gate    = extra_cond == nil and true or extra_cond
-  local can_pts = gate and ctx_info.has_target and (ctx_info.use_ts or ctx_info.is_item_env)
-  local can_ai  = can_pts and not ctx_info.is_item_env and not ctx_info.is_tempo_env
+  local nat_pts = ctx_info.has_target and (ctx_info.use_ts or ctx_info.is_item_env)
+  local can_pts = gate and (nat_pts or ctx_info.force_pts or false)
+  -- Selected automation items (ctx_info.ai_targets) enable the AI button on
+  -- their own: the generator replaces their content, no time selection needed.
+  local has_ai  = ctx_info.ai_targets ~= nil and #ctx_info.ai_targets > 0
+  local can_ai  = (gate and (has_ai or ctx_info.force_ai or false))
+    or (gate and nat_pts and not ctx_info.is_item_env and not ctx_info.is_tempo_env)
 
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding(),  10, 8)
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding(), 8)
-  if M.drawEnvPointsButton(ctx, dl, gbw, gbh, can_pts) and on_pts then on_pts() end
+
+  if M.drawEnvPointsButton(ctx, dl, gbw, gbh, can_pts) and on_pts then
+    local bx, by   = reaper.ImGui_GetItemRectMin(ctx)
+    local bw2, bh2 = reaper.ImGui_GetItemRectSize(ctx)
+    _env_sel_btn_cx = bx + bw2 * 0.5
+    _env_sel_btn_cy = by + bh2 * 0.5
+
+    if ctx_info.multi_item_plan then
+      -- Multi-item: accumulate direct targets then popup per ambiguous item.
+      local plan = ctx_info.multi_item_plan
+      -- Deep-copy direct targets so we can safely extend the list.
+      local direct_copy = {}
+      for _, t in ipairs(plan.direct_targets) do direct_copy[#direct_copy + 1] = t end
+
+      if #plan.ambiguous_cands == 0 then
+        -- No ambiguous items: write all direct targets in one pass.
+        EnvWriter.setResolvedTargets(direct_copy)
+        on_pts()
+      else
+        -- Queue ambiguous items; popup fires for each before the final write.
+        _multi_direct  = direct_copy
+        _multi_pending = {}
+        for _, c in ipairs(plan.ambiguous_cands) do
+          _multi_pending[#_multi_pending + 1] = c
+        end
+        _multi_total   = #plan.ambiguous_cands
+        _multi_cb      = on_pts
+        -- Open popup for the first ambiguous item.
+        local cands = _multi_pending[1]
+        _env_sel_popup_id = _makePopupId(cands)
+        _env_sel_cands   = cands
+        _env_sel_open    = true
+        _env_sel_closing = false
+        _env_sel_close_t = nil
+      end
+    elseif ctx_info.env_candidates then
+      -- Single item with 2+ take envelopes: classic single-popup flow.
+      local cands = ctx_info.env_candidates
+      _env_sel_popup_id = _makePopupId(cands)
+      _env_sel_cands   = cands
+      _env_sel_cb      = on_pts
+      _env_sel_open    = true
+      _env_sel_closing = false
+      _env_sel_close_t = nil
+    else
+      on_pts()
+    end
+  end
+
   reaper.ImGui_SameLine(ctx, 0, 6)
-  if M.drawAutoItemButton(ctx, dl, gbw, gbh, can_ai)   and on_ai  then on_ai()  end
+  local ai_label = (has_ai or ctx_info.force_ai) and "REPLACE AUTO ITEM" or nil
+  if M.drawAutoItemButton(ctx, dl, gbw, gbh, can_ai, ai_label) and on_ai then on_ai() end
   reaper.ImGui_PopStyleVar(ctx, 2)
+
+  -- ── Deferred OpenPopup ────────────────────────────────────
+  if _env_sel_open then
+    reaper.ImGui_OpenPopup(ctx, _env_sel_popup_id)
+    _env_sel_open = false
+  end
+
+  -- ── Env-selection modal ───────────────────────────────────
+  -- pushModalStyle: 11 color pushes + 4 var pushes (mirrors LFO pattern)
+  local function pushModalStyle()
+    local _fa = 1.0
+    if _env_sel_closing and _env_sel_close_t then
+      local _t = math.min(1.0, (reaper.time_precise() - _env_sel_close_t) / POPUP_FADE_DUR)
+      _fa = 1.0 - _easeOut(_t)
+    end
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ModalWindowDimBg(), T.hx("#FFFFFF", 0.12 * _fa))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_PopupBg(),          T.hx(T.C_BG_MAIN))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_TitleBg(),          T.hx(T.C_BG_PANEL))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_TitleBgActive(),    T.hx(T.C_BG_PANEL2))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(),           T.hx(M.VI_BRD, 0.45))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),             T.hx(T.C_TXT_PRI))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(),          T.hx(T.C_BG_PANEL2))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(),   T.hx(M.VI_HOV, 0.30))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(),           T.hx(T.C_BG_PANEL2))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(),    T.hx(M.VI_HOV, 0.55))
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(),     T.hx(M.VI_HOV, 0.72))
+    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowRounding(),  6)
+    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(),   14, 12)
+    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding(),   4)
+    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameBorderSize(), 1.0)
+  end
+  local function popModalStyle()
+    reaper.ImGui_PopStyleColor(ctx, 11)
+    reaper.ImGui_PopStyleVar(ctx, 4)
+  end
+  local function getPopupFade()
+    if not _env_sel_closing then return 1.0, false end
+    local t = math.min(1.0, (reaper.time_precise() - _env_sel_close_t) / POPUP_FADE_DUR)
+    return 1.0 - _easeOut(t), t >= 1.0
+  end
+
+  -- Center popup on the ENV POINTS button
+  reaper.ImGui_SetNextWindowPos(ctx, _env_sel_btn_cx, _env_sel_btn_cy,
+    reaper.ImGui_Cond_Always(), 0.5, 0.5)
+  pushModalStyle()
+  if reaper.ImGui_BeginPopupModal(ctx, _env_sel_popup_id, nil,
+      reaper.ImGui_WindowFlags_AlwaysAutoResize()) then
+    local fa, fade_done = getPopupFade()
+    local pushed_alpha = false
+    if _env_sel_closing then
+      if fade_done then
+        reaper.ImGui_CloseCurrentPopup(ctx)
+        _env_sel_closing = false ; _env_sel_close_t = nil
+        _env_sel_cands = nil     ; _env_sel_cb = nil
+        -- Also clear any lingering multi-item queue (e.g. after a cancel fade).
+        _clearMultiQueue()
+      end
+      reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_Alpha(), fa)
+      pushed_alpha = true
+    end
+
+    -- Sub-header: show progress indicator when in multi-item mode.
+    local header_txt = "Select FX Lane"
+    if _multi_pending then
+      local done  = _multi_total - #_multi_pending + 1
+      header_txt  = string.format("Select FX Lane  (%d/%d)", done, _multi_total)
+    end
+    reaper.ImGui_TextColored(ctx, T.hx(T.C_TXT_PRI, 0.7), header_txt)
+    reaper.ImGui_Spacing(ctx)
+    do
+      local pdl = reaper.ImGui_GetWindowDrawList(ctx)
+      local lx, ly = reaper.ImGui_GetCursorScreenPos(ctx)
+      reaper.ImGui_DrawList_AddLine(pdl, lx - 14, ly, lx + 220, ly, T.hx(T.C_BORDER, 0.5), 1)
+    end
+    reaper.ImGui_Spacing(ctx)
+
+    -- Write target built from a popup candidate.
+    local function candTarget(cand)
+      return { env=cand.env, ts_s=cand.ts_s, ts_e=cand.ts_e, time_offset=cand.time_offset,
+               parent_item=cand.parent_item, parent_take=cand.parent_take }
+    end
+
+    -- Confirms the given candidates (one lane, or every lane with "All
+    -- lanes") for the item of this popup: next item of the multi-item queue,
+    -- or the write.
+    local function confirm(chosen)
+      reaper.ImGui_CloseCurrentPopup(ctx)
+      _env_sel_cands   = nil
+      _env_sel_closing = false
+      if _multi_pending then
+        -- Multi-item mode: accumulate resolved targets, advance queue.
+        for _, c in ipairs(chosen) do _multi_direct[#_multi_direct + 1] = candTarget(c) end
+        table.remove(_multi_pending, 1)
+        if #_multi_pending > 0 then
+          -- More ambiguous items: open popup for the next one.
+          local next_cands  = _multi_pending[1]
+          _env_sel_popup_id = _makePopupId(next_cands)
+          _env_sel_cands    = next_cands
+          _env_sel_open     = true
+        else
+          -- All items resolved: fire the single write pass.
+          local cb = _multi_cb
+          EnvWriter.setResolvedTargets(_multi_direct)
+          _clearMultiQueue()
+          if cb then cb() end
+        end
+      else
+        if #chosen == 1 then
+          -- Single-item mode, one lane: classic setEnvOverride path.
+          local c = chosen[1]
+          EnvWriter.setEnvOverride(c.env, c.ts_s, c.ts_e, c.time_offset, c.parent_item, c.parent_take)
+        else
+          -- Single-item mode, every lane: one write pass over the list.
+          local list = {}
+          for _, c in ipairs(chosen) do list[#list + 1] = candTarget(c) end
+          EnvWriter.setResolvedTargets(list)
+        end
+        local cb = _env_sel_cb
+        _env_sel_cb = nil
+        if cb then cb() end
+      end
+    end
+
+    if _env_sel_cands then
+      local all = _env_sel_cands
+      for _, cand in ipairs(_env_sel_cands) do
+        if reaper.ImGui_Button(ctx, cand.env_name .. "##env_sel_" .. cand.env_name, 220, 0)
+            and not _env_sel_closing then
+          confirm({ cand })
+          all = nil
+          break
+        end
+      end
+      -- Every lane of this item at once.
+      if all then
+        reaper.ImGui_Spacing(ctx)
+        local n = T.pushButtonHex(ctx, M.VI_BG, M.VI_HOV, T.C_TXT_PRI, M.VI_BRD)
+        local pressed = reaper.ImGui_Button(ctx, "All lanes##env_sel_all", 220, 0)
+        reaper.ImGui_PopStyleColor(ctx, n)
+        if reaper.ImGui_IsItemHovered(ctx) then
+          reaper.ImGui_SetTooltip(ctx, "Write on every lane listed above for this item")
+        end
+        if pressed and not _env_sel_closing then confirm(all) end
+      end
+    end
+
+    reaper.ImGui_Spacing(ctx)
+    if reaper.ImGui_Button(ctx, "Cancel##env_sel_cancel", 220, 0) and not _env_sel_closing then
+      -- Abort: clear any multi-item queue so partial state doesn't linger.
+      _clearMultiQueue()
+      _env_sel_cb      = nil
+      _env_sel_closing = true ; _env_sel_close_t = reaper.time_precise()
+    end
+
+    if pushed_alpha then reaper.ImGui_PopStyleVar(ctx) end
+    reaper.ImGui_EndPopup(ctx)
+  end
+  popModalStyle()
 end
 
 -- ── Shared CONTEXT panel (LFO + Generator) ───────────────────
@@ -533,8 +799,22 @@ function M.drawSimpleContextPanel(ctx, dl, ctx_info)
   local ci     = ctx_info
   local ic_col = T.hx(T.C_INFO, 0.80)
   local line   = nil
+  local ai     = ci.ai_targets and ci.ai_targets[1] or nil
 
-  if not ci.has_target and not ci.use_ts then
+  if ai then
+    -- Selected automation item(s): the generator replaces their content.
+    local ic_w, pad_l, gap = 14, 10, 6
+    local ic_x  = sx2 + pad_l
+    local txt_x = ic_x + ic_w + gap
+    local cy_ic = sy2 + pill_h * 0.5
+    local ts    = 5
+    reaper.ImGui_DrawList_AddTriangleFilled(dl,
+      ic_x, cy_ic-ts, ic_x, cy_ic+ts, ic_x+ts*1.6, cy_ic, ic_col)
+    local n   = #ci.ai_targets
+    local tgt = string.format("TRK_%d › %s  [AI%s  %.2fs – %.2fs]",
+      ai.track_num, ai.ename, n > 1 and (" ×" .. n) or "", ai.ts_s, ai.ts_e)
+    reaper.ImGui_DrawList_AddText(dl, txt_x, sy2 + (pill_h - fh) * 0.5, ic_col, tgt)
+  elseif not ci.has_target and not ci.use_ts then
     line = "⚠  Select an item + FX lane, or set a time selection + envelope"
   elseif ci.has_target and ci.is_item_env and not ci.has_target then
     line = "⚠  Item has no visible take FX envelope lane"
@@ -715,34 +995,54 @@ local function _arcLine(dl, cx, cy, r, a1, a2, col, thick)
   reaper.ImGui_DrawList_PathStroke(dl, col, 0, thick)
 end
 
--- drawKnob(ctx, id, label, value, vmin, vmax, fmt, disabled, default_val)
+-- drawKnob(ctx, id, label, value, vmin, vmax, fmt, disabled, default_val, opts)
+-- Default layout: caption above the arc, value under it (KNOB_W wide).
+-- opts.inline = true: one compact row, the arc on the left and the caption
+-- above a value box on the right (opts.box_w, default 46). Its width is
+-- M.knobInlineWidth(ctx, label, opts).
 -- Returns (new_value, is_active).
-function M.drawKnob(ctx, id, label, value, vmin, vmax, fmt, disabled, default_val)
+function M.knobInlineWidth(ctx, label, opts)
+  local lw = (label and label ~= "") and reaper.ImGui_CalcTextSize(ctx, label) or 0
+  return M.KNOB_D + 6 + math.max((opts and opts.box_w) or 46, lw)
+end
+
+function M.drawKnob(ctx, id, label, value, vmin, vmax, fmt, disabled, default_val, opts)
   local dl  = reaper.ImGui_GetWindowDrawList(ctx)
   local fh  = reaper.ImGui_GetTextLineHeight(ctx)
   local r   = math.floor(M.KNOB_D * 0.5)
   local KW, KD = M.KNOB_W, M.KNOB_D
+  local inline = opts and opts.inline or false
+  local hit_w  = inline and KD or KW
+  local box_w  = inline and math.max((opts and opts.box_w) or 46,
+                   (label ~= "" and reaper.ImGui_CalcTextSize(ctx, label) or 0)) or 0
+  local row_h  = inline and math.max(KD, fh * 2 + 4) or 0
 
   reaper.ImGui_BeginGroup(ctx)
 
-  -- Label
-  local lsx, lsy = reaper.ImGui_GetCursorScreenPos(ctx)
-  local lw  = label ~= "" and reaper.ImGui_CalcTextSize(ctx, label) or 0
-  local lc  = disabled and T.hx(T.C_DISABLED) or T.hx(T.C_TXT_PRI, 0.80)
-  if label ~= "" then
-    reaper.ImGui_DrawList_AddText(dl, lsx + math.floor((KW - lw) * 0.5), lsy, lc, label)
+  local gx, gy = reaper.ImGui_GetCursorScreenPos(ctx)
+  local lc = disabled and T.hx(T.C_DISABLED) or T.hx(T.C_TXT_PRI, 0.80)
+  if inline then
+    -- Arc vertically centred in the row; caption at the top right.
+    reaper.ImGui_SetCursorScreenPos(ctx, gx, gy + math.floor((row_h - KD) * 0.5))
+    if label ~= "" then reaper.ImGui_DrawList_AddText(dl, gx + KD + 6, gy, lc, label) end
+  else
+    -- Caption above the arc.
+    local lw = label ~= "" and reaper.ImGui_CalcTextSize(ctx, label) or 0
+    if label ~= "" then
+      reaper.ImGui_DrawList_AddText(dl, gx + math.floor((KW - lw) * 0.5), gy, lc, label)
+    end
+    reaper.ImGui_Dummy(ctx, KW, fh - 2)
   end
-  reaper.ImGui_Dummy(ctx, KW, fh - 2)
 
   -- Invisible hit area
   if disabled then reaper.ImGui_BeginDisabled(ctx) end
-  reaper.ImGui_InvisibleButton(ctx, "##knob_" .. id, KW, KD)
+  reaper.ImGui_InvisibleButton(ctx, "##knob_" .. id, hit_w, KD)
   local hov = reaper.ImGui_IsItemHovered(ctx)
   local act = reaper.ImGui_IsItemActive(ctx)
   if disabled then reaper.ImGui_EndDisabled(ctx) end
 
   local bx, by = reaper.ImGui_GetItemRectMin(ctx)
-  local cx = math.floor(bx + KW * 0.5)
+  local cx = math.floor(bx + hit_w * 0.5)
   local cy = math.floor(by + KD * 0.5)
 
   local edit_key = "knb_" .. id
@@ -797,15 +1097,30 @@ function M.drawKnob(ctx, id, label, value, vmin, vmax, fmt, disabled, default_va
     reaper.ImGui_DrawList_AddCircleFilled(dl, ix, iy, 3.2, fill_c)
   end
 
-  -- Value text / inline InputText (double-click to edit)
-  local arc_btm = math.floor(cy + math.sin(_KNOB_A_MIN) * r_arc)
-  local vs      = string.format(fmt or "%.2f", nv)
-  local vw2     = reaper.ImGui_CalcTextSize(ctx, vs)
-  local val_x   = bx + math.floor((KW - vw2) * 0.5)
+  -- Value: text under the arc, or in the box right of it (inline). Double-click
+  -- the value to type it.
+  local vs  = string.format(fmt or "%.2f", nv)
+  local vw2 = reaper.ImGui_CalcTextSize(ctx, vs)
+  local val_x, val_y, edit_x, edit_y, edit_w, click_x, click_y, click_w, click_h
+  if inline then
+    local box_x, box_y, box_h = gx + KD + 6, gy + fh + 2, fh + 2
+    reaper.ImGui_DrawList_AddRectFilled(dl, box_x, box_y, box_x + box_w, box_y + box_h,
+      T.hx(T.C_BG_MAIN, disabled and 0.6 or 1.0), 3)
+    reaper.ImGui_DrawList_AddRect(dl, box_x, box_y, box_x + box_w, box_y + box_h,
+      T.hx(T.C_BORDER, disabled and 0.35 or 0.65), 3, 0, 1.0)
+    val_x, val_y   = box_x + math.floor((box_w - vw2) * 0.5), box_y + 1
+    edit_x, edit_y, edit_w = box_x, box_y - 1, box_w
+    click_x, click_y, click_w, click_h = box_x, box_y, box_w, box_h
+  else
+    local arc_btm = math.floor(cy + math.sin(_KNOB_A_MIN) * r_arc)
+    val_x, val_y   = bx + math.floor((KW - vw2) * 0.5), arc_btm + 7
+    edit_x, edit_y, edit_w = val_x - 5, arc_btm + 1, vw2 + 10
+    click_x, click_y, click_w, click_h = val_x - 10, arc_btm + 1, vw2 + 20, fh + 4
+  end
 
   if _knob_editing[edit_key] then
-    reaper.ImGui_SetCursorScreenPos(ctx, val_x - 5, arc_btm + 1)
-    reaper.ImGui_SetNextItemWidth(ctx, vw2 + 10)
+    reaper.ImGui_SetCursorScreenPos(ctx, edit_x, edit_y)
+    reaper.ImGui_SetNextItemWidth(ctx, edit_w)
     if _knob_edit_buf[edit_key] == nil then _knob_edit_buf[edit_key] = vs end
     _knob_edit_frame[edit_key] = (_knob_edit_frame[edit_key] or 0) + 1
     if _knob_edit_frame[edit_key] == 1 then reaper.ImGui_SetKeyboardFocusHere(ctx) end
@@ -825,15 +1140,20 @@ function M.drawKnob(ctx, id, label, value, vmin, vmax, fmt, disabled, default_va
     end
   else
     local vc = disabled and T.hx(T.C_DISABLED, 0.50) or T.hx(T.C_TXT_PRI, act and 1.0 or 0.72)
-    reaper.ImGui_DrawList_AddText(dl, val_x, arc_btm + 7, vc, vs)
-    reaper.ImGui_SetCursorScreenPos(ctx, val_x - 10, arc_btm + 1)
-    reaper.ImGui_InvisibleButton(ctx, "##vclick_knb_" .. id, vw2 + 20, fh + 4)
+    reaper.ImGui_DrawList_AddText(dl, val_x, val_y, vc, vs)
+    reaper.ImGui_SetCursorScreenPos(ctx, click_x, click_y)
+    reaper.ImGui_InvisibleButton(ctx, "##vclick_knb_" .. id, click_w, click_h)
     if not disabled and reaper.ImGui_IsItemHovered(ctx)
         and reaper.ImGui_IsMouseDoubleClicked(ctx, 0) then
       _knob_editing[edit_key] = true ; _knob_edit_buf[edit_key] = vs ; _knob_edit_frame[edit_key] = 0
     end
   end
 
+  if inline then
+    -- The group spans the whole row whatever the arc / box heights.
+    reaper.ImGui_SetCursorScreenPos(ctx, gx, gy + row_h - 1)
+    reaper.ImGui_Dummy(ctx, KD + 6 + box_w, 1)
+  end
   reaper.ImGui_EndGroup(ctx)
   return nv, act
 end

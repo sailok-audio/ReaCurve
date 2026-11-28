@@ -115,7 +115,7 @@ function M.drawPreviewGraph(ctx, dl, px, py, pw, ph, amp_lo, amp_hi, amp_free, q
   -- Apply alpha to text elements (via StyleVar)
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_Alpha(), alpha)
 
-  -- 4. Grille Verticale
+  -- 4. Vertical grid
   local n_v = 4
   if S.gen_mode == "grid" then
     local ts_s, ts_e = reaper.GetSet_LoopTimeRange2(0, false, false, 0, 0, false)
@@ -141,7 +141,7 @@ function M.drawPreviewGraph(ctx, dl, px, py, pw, ph, amp_lo, amp_hi, amp_free, q
     return py + ph - math.max(0, math.min(1, v)) * ph
   end
 
-  -- 5. Y-axis: Ticks et Labels
+  -- 5. Y-axis: ticks and labels
   local fh = reaper.ImGui_GetTextLineHeight(ctx)
   local ref_levels = {
     { txt = "+100%", v = 1.00, major = true },
@@ -153,7 +153,7 @@ function M.drawPreviewGraph(ctx, dl, px, py, pw, ph, amp_lo, amp_hi, amp_free, q
   
   for _, lb in ipairs(ref_levels) do
     local ry = toY(lb.v)
-    -- Ligne horizontale
+    -- Horizontal line
     reaper.ImGui_DrawList_AddLine(dl, gx, ry, gx+gw, ry, applyAlpha("#FFFFFF", lb.major and 0.14 or 0.06), 0.8)
     -- Tick
     reaper.ImGui_DrawList_AddLine(dl, gx - 5, ry, gx, ry, applyAlpha("#9AA4B2", lb.major and 0.60 or 0.38), 1.2)
@@ -181,7 +181,7 @@ function M.drawPreviewGraph(ctx, dl, px, py, pw, ph, amp_lo, amp_hi, amp_free, q
     end
   end
 
-  -- 8. Courbe (Preview points)
+  -- 8. Curve (preview points)
   if #S.preview_pts >= 2 then
     local color = applyAlpha(T.C_MRF_BASE, 0.90)
     local prev_x, prev_y
@@ -212,7 +212,7 @@ function M.drawPreviewGraph(ctx, dl, px, py, pw, ph, amp_lo, amp_hi, amp_free, q
   -- Border
   reaper.ImGui_DrawList_AddRect(dl, gx, py, gx+gw, py+ph, applyAlpha("#FFFFFF", 0.12))
 
-  reaper.ImGui_PopStyleVar(ctx) -- On retire l'alpha global
+  reaper.ImGui_PopStyleVar(ctx) -- Remove the global alpha
 end
 
 local function sliderPair(ctx, avw, gap, fn_a, fn_b)
@@ -265,7 +265,7 @@ function M.drawNewSeedPanel(ctx)
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),          T.hx(T.C_MRF_HOV))
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(),        T.hx(T.C_MRF_SEL))
 
-  -- Marges gauche/droite : le bouton ne prend pas toute la largeur
+  -- Left/right margins: the button does not take the full width
   local margin_h = 16
   local cur_x = reaper.ImGui_GetCursorPosX(ctx)
   reaper.ImGui_SetCursorPosX(ctx, cur_x + margin_h)
@@ -351,7 +351,7 @@ function M.drawShapePanel(ctx)
       reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),          T.hx(T.C_DISABLED))
       reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(),        T.hx(T.C_BORDER))
     end
-    -- Toutes les shapes : label invisible + contenu via DrawList (comme ManipulatorPanels)
+    -- All shapes: invisible label + content via DrawList (like ManipulatorPanels)
     local btn_label = "##sh"..i
     if reaper.ImGui_Button(ctx, btn_label, sw, 30) then
       if sh.id == 6 then
@@ -364,7 +364,7 @@ function M.drawShapePanel(ctx)
         S.invalidatePreview()
       end
     end
-    -- Draw icon/text overlay pour toutes les shapes (y compris RND via DrawList)
+    -- Draw icon/text overlay for all shapes (RND included, via DrawList)
     do
       local bx, by   = reaper.ImGui_GetItemRectMin(ctx)
       local bw2, bh2 = reaper.ImGui_GetItemRectSize(ctx)
@@ -409,7 +409,7 @@ function M.drawAmplitudeRangePanel(ctx)
   end
   local items = {}
   for i, r in ipairs(cfg.AMP_RANGES) do
-    items[i] = { id = i, label = pct(r.lo).."/"..pct(r.hi) }
+    items[i] = { id = i, label = pct(r.lo).."/"..pct(r.hi).."%" }
   end
   local new = Widgets.drawViButtonRow(ctx, dl, items, S.amp_range,
     { bh=26, gap=3, rounding=4, prefix="##ar" })

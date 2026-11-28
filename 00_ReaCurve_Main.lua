@@ -1,7 +1,8 @@
--- @description ReaCurve Suite — MORPH · LFO · RAND · SCULPT
+-- @description ReaCurve Suite — MORPH · LFO · RAND · SCULPT · DRAW
 -- @author sailok
--- @version 1.0.0
+-- @version 1.1.0
 -- @provides
+--   [nomain] lib/CommonFunction/Bezier.lua
 --   [nomain] lib/CommonFunction/EnvConvert.lua
 --   [nomain] lib/CommonFunction/EnvWriter.lua
 --   [nomain] lib/CommonFunction/EnvelopeUtils.lua
@@ -17,6 +18,11 @@
 --   [nomain] lib/CommonFunction/UI/TitleBar.lua
 --   [nomain] lib/CommonFunction/UI/Toggle.lua
 --   [nomain] lib/CommonFunction/UI/Widgets.lua
+--   [nomain] lib/DRAW/DRAWConfig.lua
+--   [nomain] lib/DRAW/DRAWEngine.lua
+--   [nomain] lib/DRAW/DRAWLoad.lua
+--   [nomain] lib/DRAW/DRAWState.lua
+--   [nomain] lib/DRAW/DRAWWrite.lua
 --   [nomain] lib/LFO/LFOConfig.lua
 --   [nomain] lib/LFO/LFOGeometry.lua
 --   [nomain] lib/LFO/LFOPresets.lua
@@ -34,6 +40,7 @@
 --   [nomain] lib/SCULPT/SCULPTEngine.lua
 --   [nomain] lib/SCULPT/SCULPTState.lua
 --   [nomain] lib/SCULPT/SCULPTWrite.lua
+--   [nomain] lib/UI/DRAWPanel.lua
 --   [nomain] lib/UI/LFOPanel.lua
 --   [nomain] lib/UI/MORPHPanel.lua
 --   [nomain] lib/UI/RANDPanel.lua
@@ -52,22 +59,26 @@
 --   [main] ReaCurve_MORPH.lua
 --   [main] ReaCurve_RAND.lua
 --   [main] ReaCurve_SCULPT.lua
---   [main] ReaCurve_ResetExtState.lua
+--   [main] ReaCurve_DRAW.lua
 -- @about
---   ReaCurve is a suite of four envelope tools for REAPER:
+--   ReaCurve is a suite of five envelope tools for REAPER:
 --   - MORPH : Morphs between two captured envelope snapshots
 --   - LFO   : Polygon LFO generator with presets
 --   - RAND  : Random envelope generator
 --   - SCULPT: Envelope manipulation (skew, tilt, compress, swing)
+--   - DRAW  : Envelope painter (free drawing or points, per-segment curvature)
 --
 --   Requires: ReaImGui extension, SWS/S&M extension, js_ReaScriptAPI
 -- @link https://github.com/sailok-audio/ReaCurve
 
 -- ============================================================
 --   ReaCurve_MAIN.lua  v2.1
---   ReaCurve Tools Hub — four tools in a single tabbed window.
+--   ReaCurve Tools Hub — five tools in a single tabbed window.
 --
---   Tab order: RAND | LFO | SCULPT | MORPH
+--   Tab order: RAND | LFO | SCULPT | MORPH | DRAW
+--   One window size for every tab: switching tabs never resizes the
+--   window. The minimum height is the one DRAW needs in its narrowest
+--   layout.
 --
 --   All tools share one ImGui context.
 --   Each tool exposes drawUI(ctx) — same pattern as ReaCurve_LFO.
@@ -110,6 +121,7 @@ package.path = _script_path .. "?.lua;"
             .. _script_path .. "lib/RAND/?.lua;"
             .. _script_path .. "lib/SCULPT/?.lua;"
             .. _script_path .. "lib/MORPH/?.lua;"
+            .. _script_path .. "lib/DRAW/?.lua;"
             .. _script_path .. "lib/UI/?.lua;"
             .. _script_path .. "lib/CommonFunction/?.lua;"
             .. _script_path .. "lib/CommonFunction/UI/?.lua;"
@@ -120,6 +132,7 @@ local LFO_Tool   = require("ReaCurve_LFO")
 local RAND_Tool  = require("ReaCurve_RAND")
 local SCULPT_Tool   = require("ReaCurve_SCULPT")
 local MORPH_Tool = require("ReaCurve_MORPH")
+local DRAW_Tool  = require("ReaCurve_DRAW")
 
 -- ── Hub shared modules ────────────────────────────────────────
 local Theme    = require("Theme")
@@ -138,7 +151,9 @@ math.randomseed(os.time())
 local WIN_W     = 360
 local WIN_H     = 980
 local WIN_MIN_W = 360
-local WIN_MIN_H = 500
+-- DRAW stacks its rows at the minimum width and needs this much height to
+-- keep its canvas; it is the minimum of the whole hub (one size for all tabs).
+local WIN_MIN_H = 880
 local WIN_MAX_W = 900
 local WIN_MAX_H = 1800
 
@@ -176,31 +191,35 @@ local function easeInOutCubic(t)
   else local u=t-1; return 1+4*u*u*u end
 end
 
--- ── Tab definitions (order: RAND, LFO, SCULPT, MORPH) ────────────
+-- ── Tab definitions (order: RAND, LFO, SCULPT, MORPH, DRAW) ──────
 local TABS = {
   { id = "rand",  label = "RAND",  col_base = T.C_MRF_BASE, col_hov = T.C_MRF_HOV, col_sel = T.C_MRF_SEL },
   { id = "lfo",   label = "LFO",   col_base = T.C_AI2_BASE, col_hov = T.C_AI2_HOV, col_sel = T.C_AI2_SEL },
   { id = "sculpt",   label = "SCULPT",   col_base = T.C_AI1_BASE, col_hov = T.C_AI1_HOV, col_sel = T.C_AI1_SEL },
   { id = "morph", label = "MORPH", col_base = "#E8844A",    col_hov = "#F09A62",    col_sel = "#6B3010"   },
+  { id = "draw",  label = "DRAW",  col_base = "#3DD6C6",    col_hov = "#6FE3D6",    col_sel = "#145E57"   },
 }
+local DRAW_TAB = 5
 
--- ── Per-tab window heights ────────────────────────────────────
--- Default height for each tab (RAND, LFO, SCULPT, MORPH). Adjust as needed.
-local TAB_HEIGHTS = { 896, 997, 908, 764 }
--- Tracks the current saved height per tab; updated when the user resizes manually.
-local tab_saved_h = { TAB_HEIGHTS[1], TAB_HEIGHTS[2], TAB_HEIGHTS[3], TAB_HEIGHTS[4] }
-local _tab_resize = false   -- triggers a forced resize on the next frame after a tab switch
+local _tab_resize = false   -- forces the saved size on the first frame
 
 -- ── Geometry persistence ──────────────────────────────────────
 local EXT_KEY = "ReaCurve_MAIN"
 
+-- One saved size, "win_w" / "win_h". Older versions saved a height per tab
+-- ("tab_h_<i>"): the tallest one seeds the height once.
 local function loadHubGeometry()
   local w = tonumber(reaper.GetExtState(EXT_KEY, "win_w"))
-  if w and w >= WIN_MIN_W then WIN_W = w ; prev_win_w = w end
-  for i = 1, #TABS do
-    local h = tonumber(reaper.GetExtState(EXT_KEY, "tab_h_" .. i))
-    if h and h >= WIN_MIN_H then tab_saved_h[i] = h end
+  local h = tonumber(reaper.GetExtState(EXT_KEY, "win_h"))
+  if not h then
+    for i = 1, #TABS do
+      local th = tonumber(reaper.GetExtState(EXT_KEY, "tab_h_" .. i))
+      if th and (not h or th > h) then h = th end
+    end
   end
+  prev_win_w = math.max(WIN_MIN_W, w or WIN_W)
+  prev_win_h = math.max(WIN_MIN_H, h or WIN_H)
+  WIN_W, WIN_H = prev_win_w, prev_win_h
 end
 
 -- ── Custom tab bar ────────────────────────────────────────────
@@ -237,7 +256,6 @@ local function drawTabBar()
       _fade_alpha = FADE_START
       _fade_timer = 0.0
       _fading     = true
-      _tab_resize = true   -- resize window to the new tab's saved height next frame
     end
 
     local top_y = is_act and sy or (sy + 2)
@@ -295,6 +313,7 @@ local TAB_DRAW = {
   function() LFO_Tool.drawUI(ctx)   end,  -- 2  LFO
   function() SCULPT_Tool.drawUI(ctx)   end,  -- 3  SCULPT
   function() MORPH_Tool.drawUI(ctx) end,  -- 4  MORPH
+  function() DRAW_Tool.drawUI(ctx)  end,  -- 5  DRAW
 }
 
 -- ── Active panel content (with fade) ──────────────────────────
@@ -347,6 +366,12 @@ local function drawPanelContent()
     end
   end
   
+  -- DRAW: drags on its empty space (rectangle selection, knobs) must not
+  -- move the window, as in its standalone version.
+  if active_tab == DRAW_TAB then
+    child_flags = child_flags | reaper.ImGui_WindowFlags_NoMove()
+  end
+
   if reaper.ImGui_BeginChild(ctx, "##tool_pane", total_w, 0, 0, child_flags) then
     local fn = TAB_DRAW[active_tab]
     if fn then fn() end
@@ -365,7 +390,7 @@ local function init()
   ctx        = reaper.ImGui_CreateContext(script_name)
   _last_time = reaper.time_precise()
   COND_FIRST_USE_EVER = reaper.ImGui_Cond_FirstUseEver()
-  loadHubGeometry()    -- restore persisted per-tab sizes
+  loadHubGeometry()    -- restore the persisted size
   _tab_resize = true   -- apply loaded sizes on first frame
   LFOPresets.init()
   Logger.ok("Hub ready — select a tab to start")
@@ -389,11 +414,12 @@ local function loop()
 
   local cmin_w, cmin_h, cmax_w, cmax_h = WIN_MIN_W, min_h, WIN_MAX_W, max_h
   if restore_size or _tab_resize then
-    -- Force exact target size for this frame only (min=max=target).
-    -- Both tab switches and expand-from-collapse use the active tab's saved height.
-    local target_h = tab_saved_h[active_tab]
-    reaper.ImGui_SetNextWindowSize(ctx, prev_win_w, target_h, reaper.ImGui_Cond_Always())
-    cmin_w, cmin_h, cmax_w, cmax_h = prev_win_w, target_h, prev_win_w, target_h
+    -- Force exact target size for this frame only (min=max=target): the
+    -- first frame and expand-from-collapse use the saved size.
+    local target_w = math.max(WIN_MIN_W, prev_win_w)
+    local target_h = math.max(WIN_MIN_H, prev_win_h)
+    reaper.ImGui_SetNextWindowSize(ctx, target_w, target_h, reaper.ImGui_Cond_Always())
+    cmin_w, cmin_h, cmax_w, cmax_h = target_w, target_h, target_w, target_h
     restore_size = false
     _tab_resize  = false
   else
@@ -431,11 +457,10 @@ local function loop()
           prev_win_w = cw
           reaper.SetExtState(EXT_KEY, "win_w", tostring(cw), true)
         end
-        if ch ~= tab_saved_h[active_tab] then
-          tab_saved_h[active_tab] = ch
-          reaper.SetExtState(EXT_KEY, "tab_h_" .. active_tab, tostring(ch), true)
+        if ch ~= prev_win_h then
+          prev_win_h = ch
+          reaper.SetExtState(EXT_KEY, "win_h", tostring(ch), true)
         end
-        prev_win_h = ch
       end
     end
 

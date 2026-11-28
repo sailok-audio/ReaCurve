@@ -8,6 +8,7 @@
 local M = {}
 
 local ScaleConverter = require("ScaleConverter")
+local Bezier         = require("Bezier")
 
 -- ── Visibility check ─────────────────────────────────────────
 -- Reads the envelope state chunk to check VIS and ACT flags.
@@ -29,34 +30,84 @@ end
 
 -- ── Envelope range ───────────────────────────────────────────
 
--- Returns (lo, hi, mode) from MINVAL/MAXVAL in the state chunk.
--- Falls back to per-name defaults when chunk values are missing.
+-- Returns the maxVal from BR_EnvGetProperties, or nil when unavailable.
+-- BR_EnvGetProperties is the most reliable source: REAPER provides the
+-- actual envelope bounds directly, with no chunk parsing or config var lookup.
+local function _brMaxGain(env)
+  if not reaper.BR_EnvGetProperties then return nil end
+  local ok, _, _, _, _, _, _, _, mx = reaper.BR_EnvGetProperties(env)
+  if ok and mx > 1e-9 then return mx end
+  return nil
+end
+
+-- Maps an amplitude max_gain to the nearest standard max_db in {0, 6, 12, 24}.
+local function _maxDbFromGain(max_gain)
+  local db_raw = 20.0 * math.log(max_gain) / math.log(10.0)
+  local best, best_diff = 0, math.huge
+  for _, db in ipairs({0, 6, 12, 24}) do
+    local d = math.abs(db - db_raw)
+    if d < best_diff then best_diff = d ; best = db end
+  end
+  return best
+end
+
+-- Returns (lo, hi, mode) for the envelope.
+-- For fader mode (mode=1) lo/hi are not used by the conversion path; returns (0,1,1).
+-- For amplitude mode (mode=0):
+--   Volume/Volume(Pre-FX): max(BR_EnvGetProperties, SNM volenvrange) — BR_ may report
+--     maxVal=1.0 for trim envelopes regardless of the range preference, so we take the
+--     larger of the two sources to always get the correct ceiling.
+--   All other envelopes: BR_EnvGetProperties → state chunk MAXVAL → name-based defaults.
 function M.getRange(env)
   if not env then return 0, 1, 0 end
   local mode = reaper.GetEnvelopeScalingMode(env)
-  if mode == 1 then return 0, 1, mode end
+  if mode == 1 then return 0, 1, mode end  -- fader: range is handled by ScaleConverter
 
-  local ok, chunk = reaper.GetEnvelopeStateChunk(env, "", false)
-  if ok and chunk then
-    local mn = chunk:match("\nMINVAL ([%-%.%d]+)")
-    local mx = chunk:match("\nMAXVAL ([%-%.%d]+)")
-    if mn and mx then
-      local lo, hi = tonumber(mn), tonumber(mx)
+  local _, name = reaper.GetEnvelopeName(env)
+  name = name or ""
+
+  -- Regular volume: BR_EnvGetProperties is reliable.
+  if name == "Volume" or name == "Volume (Pre-FX)" then
+    local br_max = _brMaxGain(env)
+    if br_max then return 0, br_max, mode end
+    return 0, ScaleConverter.newVolume().max_gain, mode  -- fallback if BR_ unavailable
+  end
+
+  -- Trim Volume: BR_EnvGetProperties always reports maxVal=1.0 (the 0 dB trim centre)
+  -- regardless of the volenvrange preference — use SNM directly.
+  if name == "Trim Volume" then
+    return 0, ScaleConverter.newVolume().max_gain, mode
+  end
+
+  -- Pan/Width: fixed symmetric range; BR_EnvGetProperties returns (0,1) for these
+  -- (normalised), not the native (-1,1), so bypass it entirely.
+  if name == "Pan"   or name == "Pan (Pre-FX)"   then return -1, 1, mode end
+  if name == "Width" or name == "Width (Pre-FX)" then return -1, 1, mode end
+
+  -- All other envelopes (FX params, etc.): BR_EnvGetProperties is reliable.
+  if reaper.BR_EnvGetProperties then
+    local ok, _, _, _, _, _, _, br_mn, br_mx = reaper.BR_EnvGetProperties(env)
+    if ok and br_mx - br_mn > 1e-9 then return br_mn, br_mx, mode end
+  end
+
+  -- Fallback: state chunk MINVAL/MAXVAL (MINVAL may be absent when implicitly 0).
+  local c_ok, chunk = reaper.GetEnvelopeStateChunk(env, "", false)
+  if c_ok and chunk then
+    local c_mx = chunk:match("\nMAXVAL ([%-%.%d]+)")
+    local c_mn = chunk:match("\nMINVAL ([%-%.%d]+)")
+    if c_mx then
+      local lo = c_mn and tonumber(c_mn) or 0
+      local hi = tonumber(c_mx)
       if hi - lo > 1e-9 then return lo, hi, mode end
     end
   end
 
-  local _, name = reaper.GetEnvelopeName(env)
-  name = name or ""
-  if name == "Volume" or name == "Volume (Pre-FX)" then return 0, 1, 1 end
-  if name == "Pan"    or name == "Pan (Pre-FX)"    then return -1, 1, mode end
-  if name == "Width"  or name == "Width (Pre-FX)"  then return -1, 1, mode end
   return 0, 1, mode
 end
 
 -- Like getRange but also checks PARM_MIN/PARM_MAX.
 -- PARM_MIN/PARM_MAX are the authoritative bounds for take FX envelopes
--- that lack MINVAL/MAXVAL in their chunk.
+-- that lack MINVAL/MAXVAL in their chunk and have no BR_EnvGetProperties support.
 function M.resolveRange(env)
   local lo, hi, mode = M.getRange(env)
   if mode == 1 then return lo, hi, mode end
@@ -69,14 +120,25 @@ function M.resolveRange(env)
 end
 
 -- ── Converter detection ───────────────────────────────────────
--- Returns a ScaleConverter for Volume, Pitch, or Tempo envelopes.
+-- Returns a ScaleConverter for Volume (fader mode), Pitch, or Tempo envelopes.
 -- Returns nil for generic envelopes (use resolveRange + linear mapping).
 function M.detectConverter(env)
   if not env then return nil end
   local _, name = reaper.GetEnvelopeName(env)
   name = name or ""
-  if name == "Volume" or name == "Volume (Pre-FX)" then
-    return ScaleConverter.newVolume()
+  if name == "Volume" or name == "Volume (Pre-FX)" or name == "Trim Volume" then
+    -- Amplitude mode (mode=0): REAPER stores raw amplitude directly.
+    -- The dB piecewise curve must NOT be applied — use the linear range-based path.
+    if reaper.GetEnvelopeScalingMode(env) == 0 then return nil end
+    -- Fader mode: select the piecewise calibration curve matching the envelope's range.
+    -- For Trim Volume, BR_EnvGetProperties returns 1.0 (trim centre) — use SNM directly.
+    -- For regular Volume, BR_EnvGetProperties gives the correct max_gain.
+    local max_gain
+    if name ~= "Trim Volume" then max_gain = _brMaxGain(env) end
+    if max_gain then
+      return ScaleConverter.newVolumeFromDb(_maxDbFromGain(max_gain))
+    end
+    return ScaleConverter.newVolume()  -- SNM + VOL_PARAMS raw lookup
   end
   if name == "Pitch" then
     return ScaleConverter.newPitch()
@@ -190,18 +252,17 @@ end
 
 -- REAPER shape IDs: 0=linear, 1=square, 2=slow start/end, 3=fast start,
 --                   4=fast end, 5=bezier(tension).
-local function interpShape(t, v0, v1, shape, tension)
+-- Bezier (shape 5) is delegated to Bezier.lua; v_prev / v_next are the
+-- optional neighbor values used for its C¹ continuity adjustment.
+local function interpShape(t, v0, v1, shape, tension, v_prev, v_next)
   if shape == 1 then return v0 end
-  local dv = v1 - v0
+  if shape == 5 then return Bezier.eval(t, v0, v1, tension, v_prev, v_next) end
   local tc
   if     shape == 2 then tc = (1 - math.cos(t * math.pi)) * 0.5
   elseif shape == 3 then tc = 1 - (1 - t) * (1 - t)
   elseif shape == 4 then tc = t * t
-  elseif shape == 5 then
-    local base = t * t * (3 - 2 * t)
-    tc = base + (tension or 0) * (t - base)
   else tc = t end
-  return v0 + tc * dv
+  return v0 + tc * (v1 - v0)
 end
 
 -- Evaluates a frozen_samples table at normalized position tn [0,1].
@@ -236,9 +297,12 @@ function M.evalSel(sel, tn)
   end
   local span = pts[hi_i].tn - pts[lo_i].tn
   if span < 1e-12 then return pts[lo_i].v end
-  local t = (tn - pts[lo_i].tn) / span
+  local t      = (tn - pts[lo_i].tn) / span
+  -- Neighbor values feed the bezier C¹ continuity adjustment
+  local v_prev = lo_i > 1    and pts[lo_i - 1].v or nil
+  local v_next = hi_i < #pts and pts[hi_i + 1].v or nil
   return interpShape(t, pts[lo_i].v, pts[hi_i].v,
-    pts[lo_i].shape or 0, pts[lo_i].tension or 0)
+    pts[lo_i].shape or 0, pts[lo_i].tension or 0, v_prev, v_next)
 end
 
 -- Generates n evenly-spaced normalized samples from a frozen_samples table.

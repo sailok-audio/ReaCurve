@@ -32,10 +32,10 @@ M.SIDES_MAX  = 16
 
 -- lo/hi in [0,1]: 0.0=-100%, 0.5=0%, 1.0=+100%
 M.AMP_RANGES = {
-  { lo=0.0,  hi=1.0,  label="-100/+100" },
-  { lo=0.25, hi=0.75, label=" -50/+50 " },
-  { lo=0.0,  hi=0.5,  label="-100/  0 " },
-  { lo=0.5,  hi=1.0,  label="   0/+100" },
+  { lo=0.0,  hi=1.0,  label="-100/+100%" },
+  { lo=0.25, hi=0.75, label=" -50/+50% " },
+  { lo=0.0,  hi=0.5,  label="-100/  0% " },
+  { lo=0.5,  hi=1.0,  label="   0/+100%" },
 }
 
 -- Point reduction precision presets (morpher-style)

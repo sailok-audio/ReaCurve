@@ -3,6 +3,7 @@
 -- ============================================================
 local M = {}
 local S = require("LFOState")
+local Bezier = require("Bezier")
 local PI  = math.pi
 local PI2 = math.pi * 2
 
@@ -32,17 +33,8 @@ function M.ShapeT(t)
   if sh==2 then return t*t*(3-2*t) end
   if sh==3 then return 1-(1-t)^2 end
   if sh==4 then return t*t end
-  if sh==5 then
-    local ten=S.bezier_tension; local v=math.abs(ten)
-    local m1,m2=0.625,0.625
-    local h10=t*t*t-2*t*t+t; local h11=t*t*t-t*t; local h01=-2*t*t*t+3*t*t
-    local tc_cr=h01+h10*m1+h11*m2
-    local p1y=ten>=0 and 0 or v; local p2y=ten>=0 and (1-v) or 1
-    local inv_t=1-t
-    local tc_b=3*(inv_t^2)*t*p1y+3*inv_t*(t^2)*p2y+t^3
-    local tc_p=(ten>=0) and (t^18) or (1-(1-t)^18)
-    return tc_cr+(tc_b+(tc_p-tc_b)*v-tc_cr)*(v^0.1)
-  end
+  -- Bezier: exact curve from Bezier.lua, raw control points (no neighbors)
+  if sh==5 then return Bezier.shapeT(t, S.bezier_tension) end
   return t
 end
 
